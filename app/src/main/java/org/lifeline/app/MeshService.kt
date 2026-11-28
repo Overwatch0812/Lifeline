@@ -1,0 +1,233 @@
+package org.lifeline.app
+
+import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import androidx.core.content.ContextCompat
+import android.os.BatteryManager
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+
+/**
+ * Foreground service: keeps the mesh running with the screen off.
+ * Also does the gateway job (contract 4) when "Gateway mode" is ON:
+ *   - every new M / A / H message  -> POST /gateway/ingest
+ *   - every 3 s GET /gateway/outbox -> signed W lines are sent into the mesh
+ * And sends a heartbeat (H) every 60 s.
+ */
+class MeshService : Service(), MeshManager.Listener {
+
+    companion object {
+        @Volatile var instance: MeshService? = null
+
+        // Read by the screen (Compose collects these).
+        val peers = MutableStateFlow<List<String>>(emptyList())
+        val logLines = MutableStateFlow<List<String>>(emptyList())
+        val status = MutableStateFlow("starting…")
+        val gatewayStatus = MutableStateFlow("")
+        /** Text reports (M) sent or received, newest first, e.g. "17B9 → me: hello". */
+        val messages = MutableStateFlow<List<String>>(emptyList())
+
+        /** Hook for the warning player: called for every NEW message (W, A, …) on this phone. */
+        @Volatile var onMessageHook: ((MeshMsg, String?) -> Unit)? = null
+
+        private const val CHANNEL = "mesh"
+        private const val NOTIF_ID = 1
+        private const val HEARTBEAT_S = 60L
+        private const val OUTBOX_POLL_S = 3L
+    }
+
+    lateinit var prefs: Prefs
+        private set
+    private lateinit var log: MeshLog
+    lateinit var mesh: MeshManager
+        private set
+    private lateinit var gateway: GatewayClient
+    private val bg: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private val btReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
+                BluetoothAdapter.STATE_OFF -> mesh.radioOff("Bluetooth is OFF")
+                BluetoothAdapter.STATE_ON -> mesh.reconnect()
+            }
+        }
+    }
+
+    /** "Connect to mesh" button on the screen. */
+    fun reconnect() = mesh.reconnect()
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = Prefs(this)
+        startInForeground()
+
+        log = MeshLog(this, prefs.deviceId)
+        log.onLine = { line -> logLines.value = (listOf(line) + logLines.value).take(60) }
+
+        mesh = MeshManager(this, prefs.deviceId, log, neverConnectTo = { prefs.neverConnectTo })
+        mesh.listener = this
+        // TODO: when WarningLogic.kt is in the project, block fake warnings from spreading:
+        // mesh.shouldRelay = { m -> m.type != 'W' || WarningLogic.verify(m.raw) }
+
+        gateway = GatewayClient(token = { prefs.gatewayToken })
+
+        // Keep the CPU awake with the screen off, otherwise Doze stops the mesh on battery
+        // (it works while plugged into a laptop because Doze never runs while charging).
+        wakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Lifeline:mesh")
+            .apply { setReferenceCounted(false); acquire() }
+
+        mesh.start()
+        instance = this
+
+        // Bluetooth switched off/on on THIS phone: pause cleanly, rejoin automatically.
+        ContextCompat.registerReceiver(
+            this, btReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED   // system broadcasts still arrive
+        )
+        if (getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == false) {
+            mesh.radioOff("Bluetooth is OFF")
+        }
+
+        bg.scheduleWithFixedDelay({ sendHeartbeat() }, 15, HEARTBEAT_S, TimeUnit.SECONDS)
+        bg.scheduleWithFixedDelay({ pollOutbox() }, 2, OUTBOX_POLL_S, TimeUnit.SECONDS)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
+    override fun onDestroy() {
+        instance = null
+        runCatching { unregisterReceiver(btReceiver) }
+        bg.shutdownNow()
+        mesh.stop()
+        wakeLock?.let { if (it.isHeld) it.release() }
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    // ------------------------------------------------------------------ actions for the screen
+
+    fun sendReport(text: String, lat: Double = prefs.demoLat, lon: Double = prefs.demoLon) {
+        mesh.send(Protocol.report(prefs.nextMessageId(), lat, lon, text))
+    }
+
+    /** Call this when the person taps "I heard it". */
+    fun sendAck(warningId: String) {
+        mesh.send(Protocol.ack(prefs.nextMessageId(), warningId, prefs.deviceId))
+    }
+
+    // ------------------------------------------------------------------ MeshManager.Listener
+
+    override fun onMessage(msg: MeshMsg, fromName: String?) {
+        onMessageHook?.invoke(msg, fromName)
+        if (msg.type == 'M') {
+            // M rest = time|lat,lon|text  (text never contains '|')
+            val text = msg.rest.split("|", limit = 3).getOrNull(2).orEmpty()
+            val origin = msg.id.substringBefore('-')          // id = "<phoneId>-<n>"
+            val line = if (fromName == null) "me: $text"
+                       else if (origin == fromName) "$origin: $text"
+                       else "$origin (via $fromName): $text"
+            messages.value = (listOf(line) + messages.value).take(100)
+        }
+        // Gateway: forward reports, confirmations and heartbeats to the laptop. Never send W back.
+        if (prefs.gatewayMode && msg.type in setOf('M', 'A', 'H')) {
+            bg.execute {
+                val code = gateway.ingest(msg.raw)
+                when {
+                    code in 200..299 -> log.write("ingest_ok", msg.id)
+                    code == 401 || code == 403 -> setGateway("GATEWAY (wrong token)")
+                    code == -1 -> setGateway("GATEWAY (laptop NOT reachable)")
+                    else -> log.write("ingest_http_$code", msg.id, detail = gateway.lastError)
+                }
+            }
+        }
+    }
+
+    override fun onPeersChanged(names: List<String>) {
+        peers.value = names
+        updateNotification()
+    }
+
+    override fun onStatus(text: String) {
+        status.value = text
+    }
+
+    // ------------------------------------------------------------------ background jobs
+
+    private fun sendHeartbeat() {
+        val battery = (getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
+            .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        mesh.send(Protocol.heartbeat(prefs.nextMessageId(), prefs.deviceId, battery, peers.value.size))
+    }
+
+    private fun pollOutbox() {
+        if (!prefs.gatewayMode) { setGateway(""); return }
+        val warnings = gateway.outbox()
+        if (warnings == null) {
+            setGateway(
+                if (gateway.lastError.startsWith("HTTP 401") || gateway.lastError.startsWith("HTTP 403"))
+                    "GATEWAY (wrong token)" else "GATEWAY (laptop NOT reachable)"
+            )
+            return
+        }
+        setGateway("GATEWAY (laptop OK)")
+        // The seen-set in MeshManager drops warnings that were already injected.
+        warnings.forEach { mesh.send(it) }
+    }
+
+    private fun setGateway(text: String) {
+        if (gatewayStatus.value != text) {
+            gatewayStatus.value = text
+            if (text.isNotEmpty()) log.write("gateway", detail = text)
+        }
+    }
+
+    // ------------------------------------------------------------------ foreground notification
+
+    private fun startInForeground() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, "Lifeline mesh", NotificationManager.IMPORTANCE_LOW)
+        )
+        // Nearby Connections checks location even on Android 12+. "While in use" location only
+        // reaches a foreground service that has the LOCATION type, so add it when it is granted
+        // (asking for it without the permission throws a SecurityException on Android 14+).
+        val hasLocation = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        if (hasLocation) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        startForeground(NOTIF_ID, buildNotification(), type)
+    }
+
+    private fun buildNotification(): Notification =
+        NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentTitle("Lifeline mesh · Phone ${prefs.deviceId}")
+            .setContentText("connected phones: ${peers.value.size}")
+            .setOngoing(true)
+            .build()
+
+    private fun updateNotification() {
+        getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification())
+    }
+}

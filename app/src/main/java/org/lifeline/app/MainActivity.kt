@@ -1,0 +1,236 @@
+package org.lifeline.app
+
+import android.Manifest
+import android.bluetooth.BluetoothManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.core.location.LocationManagerCompat
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+
+/**
+ * TEST SCREEN for the mesh: phone id, connected phones, gateway status, send a report, live log.
+ * If your starter kit has its own MainActivity with the full UI, keep that one and copy only the
+ * permission part (requiredPermissions + startMesh) from here.
+ */
+class MainActivity : ComponentActivity() {
+
+    private val askPermissions =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            if (requiredPermissions().all(::isGranted)) startMesh()
+            else Toast.makeText(
+                this,
+                "Allow ALL permissions (Nearby devices, Location). Settings → Apps → Lifeline → Permissions",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val prefs = Prefs(this)
+        setContent {
+            MaterialTheme {
+                Surface(Modifier.fillMaxSize()) { MeshScreen(prefs, onConnect = ::connectToMesh) }
+            }
+        }
+        val missing = (requiredPermissions() + optionalPermissions()).filterNot(::isGranted)
+        if (missing.isEmpty()) startMesh() else askPermissions.launch(missing.toTypedArray())
+    }
+
+    override fun onResume() {
+        super.onResume()
+        checkRadios()
+        MeshService.instance?.mesh?.restartIfIdle()
+    }
+
+    /**
+     * Nearby silently finds NOTHING when Location services are off (Android 10–12 scan via
+     * BLE / Wi-Fi, which the OS ties to the location switch) or when Bluetooth is off.
+     * Permissions alone are not enough, so check the switches and send the user to turn them on.
+     */
+    private fun checkRadios() {
+        val lm = getSystemService(LocationManager::class.java)
+        if (lm != null && !LocationManagerCompat.isLocationEnabled(lm)) {
+            Toast.makeText(this, "Turn ON Location – phones cannot find each other without it", Toast.LENGTH_LONG).show()
+            startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            return
+        }
+        val bt = getSystemService(BluetoothManager::class.java)?.adapter
+        if (bt != null && !bt.isEnabled) {
+            Toast.makeText(this, "Turn ON Bluetooth – the mesh needs it", Toast.LENGTH_LONG).show()
+            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+        }
+    }
+
+    /** Nearby Connections refuses to advertise/discover without these. */
+    private fun requiredPermissions(): List<String> = buildList {
+        if (Build.VERSION.SDK_INT >= 31) {
+            add(Manifest.permission.BLUETOOTH_SCAN)
+            add(Manifest.permission.BLUETOOTH_ADVERTISE)
+            add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        // Nearby still checks location on Android 12+ (error 8034 MISSING_PERMISSION_ACCESS_COARSE_LOCATION).
+        add(Manifest.permission.ACCESS_FINE_LOCATION)
+        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.NEARBY_WIFI_DEVICES)
+        // Android 17 (API 37): Nearby aborts with 8: INTERNAL_ERROR without this one.
+        if (Build.VERSION.SDK_INT >= 37) add("android.permission.ACCESS_LOCAL_NETWORK")
+    }
+
+    /** Nice to have: precise location for reports, notifications for the foreground service. */
+    private fun optionalPermissions(): List<String> = buildList {
+        add(Manifest.permission.ACCESS_FINE_LOCATION)
+        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+    }.distinct()
+
+    private fun isGranted(p: String) =
+        ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
+
+    /** "Connect to mesh" button: check permissions + radios, then (re)join right away. */
+    private fun connectToMesh() {
+        val missing = requiredPermissions().filterNot(::isGranted)
+        if (missing.isNotEmpty()) { askPermissions.launch(missing.toTypedArray()); return }
+        checkRadios()
+        val svc = MeshService.instance
+        if (svc == null) startMesh() else svc.reconnect()
+    }
+
+    private fun startMesh() {
+        ContextCompat.startForegroundService(this, Intent(this, MeshService::class.java))
+        askBatteryExemption()
+    }
+
+    /**
+     * On battery with the screen off, Doze (and MIUI / Samsung battery savers) throttle the app
+     * and Bluetooth scanning, so the mesh dies as soon as the phone is unplugged.
+     * Ask once to be exempt ("Allow" in the system dialog).
+     */
+    private fun askBatteryExemption() {
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        if (pm.isIgnoringBatteryOptimizations(packageName)) return
+        runCatching {
+            startActivity(
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                    .setData(Uri.parse("package:$packageName"))
+            )
+        }.onFailure {
+            runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+        }
+    }
+}
+
+@Composable
+private fun MeshScreen(prefs: Prefs, onConnect: () -> Unit) {
+    val peers by MeshService.peers.collectAsState()
+    val status by MeshService.status.collectAsState()
+    val gateway by MeshService.gatewayStatus.collectAsState()
+    val messages by MeshService.messages.collectAsState()
+
+    var text by remember { mutableStateOf("") }
+    var gatewayOn by remember { mutableStateOf(prefs.gatewayMode) }
+    var token by remember { mutableStateOf(prefs.gatewayToken) }
+    var never by remember { mutableStateOf(prefs.neverConnectTo) }
+    var lat by remember { mutableStateOf(prefs.demoLat.toString()) }
+    var lon by remember { mutableStateOf(prefs.demoLon.toString()) }
+
+    Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Phone ${prefs.deviceId}", style = MaterialTheme.typography.headlineSmall)
+        Text("build ${BuildConfig.BUILD_TIME}", style = MaterialTheme.typography.labelSmall)
+        Text("connected phones: ${peers.size}  ${peers.joinToString()}")
+        Text(status, style = MaterialTheme.typography.bodySmall)
+        if (peers.isEmpty()) {
+            // Not connected to anybody: let the user force a fresh join right away.
+            Button(
+                onClick = onConnect,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Connect to mesh") }
+        }
+        if (gateway.isNotEmpty()) Text(gateway, style = MaterialTheme.typography.titleMedium)
+
+        OutlinedTextField(
+            value = text, onValueChange = { text = it.take(Protocol.MAX_TEXT) },
+            label = { Text("Message (any language)") }, modifier = Modifier.fillMaxWidth()
+        )
+        Button(
+            onClick = {
+                val svc = MeshService.instance
+                if (svc != null && text.isNotBlank()) { svc.sendReport(text); text = "" }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Send") }
+
+        HorizontalDivider()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Gateway mode")
+            Spacer(Modifier.width(8.dp))
+            Switch(checked = gatewayOn, onCheckedChange = { gatewayOn = it; prefs.gatewayMode = it })
+        }
+        if (gatewayOn) {
+            OutlinedTextField(
+                value = token, onValueChange = { token = it; prefs.gatewayToken = it },
+                label = { Text("Gateway token") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = lat, onValueChange = { lat = it; it.toDoubleOrNull()?.let { v -> prefs.demoLat = v } },
+                label = { Text("Demo lat") }, singleLine = true, modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = lon, onValueChange = { lon = it; it.toDoubleOrNull()?.let { v -> prefs.demoLon = v } },
+                label = { Text("Demo lon") }, singleLine = true, modifier = Modifier.weight(1f)
+            )
+        }
+        OutlinedTextField(
+            value = never, onValueChange = { never = it; prefs.neverConnectTo = it },
+            label = { Text("Debug: never connect to phone id (restart app)") },
+            singleLine = true, modifier = Modifier.fillMaxWidth()
+        )
+
+        HorizontalDivider()
+        Text("Messages", style = MaterialTheme.typography.titleSmall)
+        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            if (messages.isEmpty()) item { Text("no messages yet", style = MaterialTheme.typography.bodySmall) }
+            items(messages) { m -> Text(m, style = MaterialTheme.typography.bodyLarge) }
+        }
+
+    }
+}
