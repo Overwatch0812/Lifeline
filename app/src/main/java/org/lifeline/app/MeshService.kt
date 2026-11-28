@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -47,6 +48,7 @@ class MeshService : Service(), MeshManager.Listener {
         @Volatile var onMessageHook: ((MeshMsg, String?) -> Unit)? = null
 
         private const val CHANNEL = "mesh"
+        private const val WARN_CHANNEL = "warnings"
         private const val NOTIF_ID = 1
         private const val HEARTBEAT_S = 60L
         private const val OUTBOX_POLL_S = 3L
@@ -147,6 +149,17 @@ class MeshService : Service(), MeshManager.Listener {
                        else "$origin (via $fromName): $text"
             messages.value = (listOf(line) + messages.value).take(100)
         }
+        if (msg.type == 'W') {
+            // W rest = issued|expires|speakAt|lat,lon,radius|hazard|action|severity|signature
+            val f = msg.rest.split("|")
+            val hazard = f.getOrNull(4).orEmpty()
+            val action = f.getOrNull(5).orEmpty()
+            val severity = f.getOrNull(6).orEmpty()
+            val line = "⚠ WARNING [$severity] $hazard: $action" +
+                (if (fromName != null) "  (via $fromName)" else "  (from laptop)")
+            messages.value = (listOf(line) + messages.value).take(100)
+            showWarningNotification(msg.id, "$hazard – $severity", action)
+        }
         // Gateway: forward reports, confirmations and heartbeats to the laptop. Never send W back.
         if (prefs.gatewayMode && msg.type in setOf('M', 'A', 'H')) {
             bg.execute {
@@ -226,6 +239,28 @@ class MeshService : Service(), MeshManager.Listener {
             .setContentText("connected phones: ${peers.value.size}")
             .setOngoing(true)
             .build()
+
+    /** Loud, separate notification for each warning so it is seen even with the app closed. */
+    private fun showWarningNotification(id: String, title: String, text: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(WARN_CHANNEL, "Lifeline warnings", NotificationManager.IMPORTANCE_HIGH)
+        )
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = NotificationCompat.Builder(this, WARN_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setContentTitle("⚠ $title")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        runCatching { nm.notify(id.hashCode(), n) }   // no POST_NOTIFICATIONS: still in Messages list
+    }
 
     private fun updateNotification() {
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification())
