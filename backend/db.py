@@ -1,0 +1,97 @@
+"""
+SQLite = LIVE STATE: rows that change (incidents and their status, phones, warnings).
+The append-only history of every event goes to ClickHouse later (step 3); see history.py.
+"""
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+DB_PATH = Path(__file__).parent / "data" / "lifeline.db"
+_lock = threading.Lock()
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS incidents (
+    id           TEXT PRIMARY KEY,          -- report id from the mesh, e.g. B313-165
+    phone        TEXT NOT NULL,
+    text         TEXT NOT NULL,             -- original message, never changed
+    lat          REAL,
+    lon          REAL,
+    sent_at      INTEGER NOT NULL,          -- phone clock, epoch s
+    received_at  INTEGER NOT NULL,          -- laptop clock, epoch s
+    hops_left    INTEGER NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'new',   -- new | acknowledged | dispatched | resolved
+    urgency      INTEGER NOT NULL DEFAULT 0,    -- 0..3, from the AI (or the keyword fallback)
+    urgency_src  TEXT NOT NULL DEFAULT 'none',  -- 'ai' | 'keywords' | 'none'
+    ai_category  TEXT,
+    ai_summary   TEXT,
+    ai_raw       TEXT,
+    updated_at   INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS phones (
+    phone      TEXT PRIMARY KEY,
+    battery    INTEGER,
+    peers      INTEGER,
+    last_seen  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS warnings (
+    id          TEXT PRIMARY KEY,           -- CP-<n>
+    hazard      TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    severity    TEXT NOT NULL,
+    lat         REAL NOT NULL,
+    lon         REAL NOT NULL,
+    radius_m    INTEGER NOT NULL,
+    line        TEXT NOT NULL,              -- exact W line sent into the mesh
+    created_at  INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL,
+    picked_up_at INTEGER                    -- first time the gateway fetched it
+);
+CREATE TABLE IF NOT EXISTS acks (
+    warning_id  TEXT NOT NULL,
+    phone       TEXT NOT NULL,
+    at          INTEGER NOT NULL,
+    PRIMARY KEY (warning_id, phone)
+);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+"""
+
+
+def connect() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(exist_ok=True)
+    con = sqlite3.connect(DB_PATH, check_same_thread=False)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
+    return con
+
+
+_con = connect()
+_con.executescript(SCHEMA)
+
+
+def q(sql: str, args: tuple = ()) -> list[dict]:
+    with _lock:
+        return [dict(r) for r in _con.execute(sql, args).fetchall()]
+
+
+def x(sql: str, args: tuple = ()) -> int:
+    """Execute + commit; returns rows changed."""
+    with _lock:
+        cur = _con.execute(sql, args)
+        _con.commit()
+        return cur.rowcount
+
+
+def now() -> int:
+    return int(time.time())
+
+
+def next_warning_id() -> str:
+    with _lock:
+        row = _con.execute("SELECT v FROM meta WHERE k='warn_counter'").fetchone()
+        n = int(row["v"]) + 1 if row else 1
+        _con.execute("INSERT OR REPLACE INTO meta VALUES ('warn_counter', ?)", (str(n),))
+        _con.commit()
+    return f"CP-{n}"

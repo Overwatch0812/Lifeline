@@ -1,0 +1,257 @@
+"""
+LifeLine command-post backend (FastAPI). Runs on the coordinator's laptop, no internet needed.
+
+  Gateway phone  --USB / adb reverse-->  /gateway/ingest  (reports, acks, heartbeats from the mesh)
+                                         /gateway/outbox  (warnings going into the mesh)
+  Dashboard (browser, http://127.0.0.1:8000)  -->  /api/*
+
+Run:   backend\.venv\Scripts\python backend\server.py          (or: uvicorn server:app from backend/)
+Env:   LIFELINE_GATEWAY_TOKEN   token the gateway phone must send (empty = accept any; dev only)
+       DISTILL_URL              the distill model API (see ai.py)
+
+Roadmap (one step at a time):
+  1. dashboard layout + live state in SQLite          <- this step
+  2. distill model via API (ai.py), Gemma briefing
+  3. ClickHouse history (history.py) + Trace button
+  4. Ed25519 signing of warnings (protocol.Warning.signature) + verification on the phones
+  5. map
+"""
+from __future__ import annotations
+
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+import ai
+import db
+import history
+import protocol
+
+HERE = Path(__file__).parent
+RECORDINGS = HERE / "recordings"           # Gradium announcement recordings (.mp3/.wav/.ogg)
+GATEWAY_TOKEN = os.environ.get("LIFELINE_GATEWAY_TOKEN", "").strip()
+OUTBOX_KEEP_S = 60        # a warning stays in the outbox this long; phones drop repeats (seen-set)
+GATEWAY_ONLINE_S = 10     # gateway polls every 3 s; silent longer than this = offline
+
+app = FastAPI(title="LifeLine command post", docs_url="/docs")
+
+
+@app.middleware("http")
+async def no_stale_dashboard(request, call_next):
+    """Make browsers re-check dashboard files on each load, so an edit shows after a plain refresh."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+ai_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai")
+
+
+# ----------------------------------------------------------------------------- gateway (phone)
+
+def _check_token(request: Request) -> None:
+    if GATEWAY_TOKEN and request.headers.get("X-Gateway-Token", "").strip() != GATEWAY_TOKEN:
+        raise HTTPException(401, "bad gateway token")
+
+
+@app.post("/gateway/ingest")
+async def gateway_ingest(request: Request):
+    """One mesh line from the gateway phone. Body {"message": "M|..."} or the raw line."""
+    _check_token(request)
+    body = (await request.body()).decode("utf-8", "replace").strip()
+    raw = body
+    if body.startswith("{"):
+        try:
+            import json
+            raw = str(json.loads(body).get("message", ""))
+        except ValueError:
+            raise HTTPException(400, "invalid JSON")
+    try:
+        m = protocol.parse(raw)
+    except protocol.BadLine as e:
+        history.record("bad_line", detail=str(e), raw=raw[:200])
+        raise HTTPException(400, f"bad mesh line: {e}")
+
+    now = db.now()
+    if m.type == "M":
+        return _ingest_report(m, now)
+    if m.type == "H":   # H|id|hops|deviceId|time|battery|peers
+        phone, battery, peers = m.fields[0], _int(m.fields[2]), _int(m.fields[3])
+        db.x("INSERT INTO phones VALUES (?,?,?,?) ON CONFLICT(phone) DO UPDATE SET "
+             "battery=excluded.battery, peers=excluded.peers, last_seen=excluded.last_seen",
+             (phone, battery, peers, now))
+        history.record("heartbeat", id=m.id, phone=phone, battery=battery, peers=peers, hops_left=m.hops)
+        return {"ok": True}
+    if m.type == "A":   # A|id|hops|warningId|deviceId|time
+        warning_id, phone = m.fields[0], m.fields[1]
+        new = db.x("INSERT OR IGNORE INTO acks VALUES (?,?,?)", (warning_id, phone, now))
+        history.record("ack_received", id=m.id, warning_id=warning_id, phone=phone,
+                       hops_left=m.hops, new=bool(new))
+        return {"ok": True, "new": bool(new)}
+    return {"ok": True, "ignored": "W lines are never accepted from the mesh"}
+
+
+def _ingest_report(m: protocol.MeshLine, now: int) -> dict:
+    r = protocol.as_report(m)
+    new = db.x(
+        "INSERT OR IGNORE INTO incidents (id, phone, text, lat, lon, sent_at, received_at, hops_left, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (r.id, r.phone, r.text, r.lat, r.lon, r.sent_at, now, r.hops_left, now))
+    db.x("INSERT INTO phones (phone, last_seen) VALUES (?,?) "
+         "ON CONFLICT(phone) DO UPDATE SET last_seen=excluded.last_seen", (r.phone, now))
+    if not new:
+        # Same report again (catch-up after a reconnect / gateway restart): keep the first copy.
+        history.record("duplicate", id=r.id, hops_left=r.hops_left)
+        return {"ok": True, "new": False}
+    history.record("report_received", id=r.id, phone=r.phone, sent_at=r.sent_at, received_at=now,
+                   delivery_s=now - r.sent_at, hops_left=r.hops_left,
+                   relays=protocol.START_HOPS - r.hops_left, lat=r.lat, lon=r.lon, text=r.text)
+    ai_pool.submit(_analyze, r)      # never block the gateway on the model
+    return {"ok": True, "new": True}
+
+
+def _analyze(r: protocol.Report) -> None:
+    res = ai.analyze(r.id, r.text, r.lat, r.lon)
+    db.x("UPDATE incidents SET urgency=?, urgency_src=?, ai_category=?, ai_summary=?, ai_raw=?, updated_at=? "
+         "WHERE id=?",
+         (res["urgency"], res["source"], res["category"], res["summary"], res["raw"], db.now(), r.id))
+
+
+@app.get("/gateway/outbox")
+def gateway_outbox(request: Request):
+    """Warnings for the gateway phone to inject into the mesh (polled every 3 s)."""
+    _check_token(request)
+    now = db.now()
+    db.x("INSERT OR REPLACE INTO meta VALUES ('gateway_last_poll', ?)", (str(now),))
+    rows = db.q("SELECT id, line, picked_up_at FROM warnings WHERE created_at >= ? AND expires_at > ?",
+                (now - OUTBOX_KEEP_S, now))
+    for w in rows:
+        if w["picked_up_at"] is None:
+            db.x("UPDATE warnings SET picked_up_at=? WHERE id=?", (now, w["id"]))
+            history.record("warning_picked_up", warning_id=w["id"], at=now)
+    return {"warnings": [w["line"] for w in rows]}
+
+
+# ----------------------------------------------------------------------------- dashboard API
+
+@app.get("/api/state")
+def state():
+    now = db.now()
+    last_poll = db.q("SELECT v FROM meta WHERE k='gateway_last_poll'")
+    last_poll = int(last_poll[0]["v"]) if last_poll else None
+    incidents = db.q(
+        "SELECT * FROM incidents ORDER BY (status='resolved'), urgency DESC, received_at DESC LIMIT 300")
+    warnings = db.q(
+        "SELECT w.*, (SELECT COUNT(*) FROM acks a WHERE a.warning_id=w.id) AS confirmed "
+        "FROM warnings w ORDER BY created_at DESC LIMIT 50")
+    phones = db.q("SELECT * FROM phones ORDER BY last_seen DESC")
+    return {
+        "now": now,
+        "gateway": {"online": last_poll is not None and now - last_poll <= GATEWAY_ONLINE_S,
+                    "last_poll": last_poll},
+        "ai": ai.status(),
+        "phones": phones,
+        "phones_active": sum(1 for p in phones if now - p["last_seen"] <= 180),
+        "incidents": incidents,
+        "warnings": warnings,
+    }
+
+
+class StatusUpdate(BaseModel):
+    status: Literal["new", "acknowledged", "dispatched", "resolved"]
+
+
+@app.patch("/api/incidents/{incident_id}")
+def set_status(incident_id: str, body: StatusUpdate):
+    if not db.x("UPDATE incidents SET status=?, updated_at=? WHERE id=?", (body.status, db.now(), incident_id)):
+        raise HTTPException(404, "no such incident")
+    history.record("incident_status", id=incident_id, status=body.status)
+    return {"ok": True}
+
+
+class NewWarning(BaseModel):
+    hazard: str = Field(min_length=1, max_length=40)
+    action: str = Field(min_length=1, max_length=200)
+    severity: Literal["low", "medium", "high", "critical"] = "high"
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    radius_m: int = Field(default=2000, ge=50, le=100_000)
+
+
+@app.post("/api/warnings")
+def create_warning(body: NewWarning):
+    w = protocol.Warning(id=db.next_warning_id(), hazard=body.hazard, action=body.action,
+                         severity=body.severity, lat=body.lat, lon=body.lon, radius_m=body.radius_m)
+    # TODO step 4: w.signature = sign(w.signed_part()) with the laptop's Ed25519 private key.
+    line = w.line()
+    db.x("INSERT INTO warnings (id, hazard, action, severity, lat, lon, radius_m, line, created_at, expires_at) "
+         "VALUES (?,?,?,?,?,?,?,?,?,?)",
+         (w.id, protocol.clean(w.hazard, 40), protocol.clean(w.action), w.severity, w.lat, w.lon,
+          w.radius_m, line, w.issued_at, w.issued_at + w.ttl_s))
+    history.record("warning_created", warning_id=w.id, hazard=w.hazard, action=w.action,
+                   severity=w.severity, lat=w.lat, lon=w.lon, radius_m=w.radius_m)
+    return {"ok": True, "id": w.id, "line": line}
+
+
+@app.get("/api/briefing")
+def briefing():
+    """Situation summary. Step 2: Gemma writes this; for now a plain count-based draft."""
+    s = state()
+    open_inc = [i for i in s["incidents"] if i["status"] != "resolved"]
+    urgent = [i for i in open_inc if i["urgency"] >= 3]
+    lines = [
+        f"{len(open_inc)} open incident(s), {len(urgent)} critical.",
+        f"{s['phones_active']} phone(s) active in the last 3 minutes; gateway "
+        f"{'online' if s['gateway']['online'] else 'OFFLINE'}.",
+    ]
+    for i in urgent[:5]:
+        lines.append(f"- {i['phone']}: \"{i['text'][:80]}\" ({i['status']})")
+    if s["warnings"]:
+        w = s["warnings"][0]
+        lines.append(f"Last warning {w['id']} ({w['hazard']}): confirmed by {w['confirmed']} phone(s).")
+    return {"source": "template (Gemma not connected yet)", "text": "\n".join(lines)}
+
+
+@app.get("/api/recordings")
+def recordings():
+    RECORDINGS.mkdir(exist_ok=True)
+    files = sorted(p.name for p in RECORDINGS.iterdir() if p.suffix.lower() in {".mp3", ".wav", ".ogg", ".m4a"})
+    return {"files": files}
+
+
+@app.get("/api/trace/{msg_id}")
+def trace(msg_id: str):
+    """Every recorded event about one message (Trace button). Step 3 reads this from ClickHouse."""
+    return {"id": msg_id, "events": history.for_message(msg_id)}
+
+
+def _int(v: str) -> int | None:
+    try:
+        return int(v)
+    except ValueError:
+        return None
+
+
+# ----------------------------------------------------------------------------- static files
+
+RECORDINGS.mkdir(exist_ok=True)
+app.mount("/recordings", StaticFiles(directory=RECORDINGS), name="recordings")
+app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+
+
+@app.get("/")
+def index():
+    return FileResponse(HERE / "static" / "index.html")
+
+
+if __name__ == "__main__":
+    import uvicorn
+    print(f"Gateway token: {'required' if GATEWAY_TOKEN else 'NOT checked (set LIFELINE_GATEWAY_TOKEN)'}")
+    print(f"AI: {ai.status()}")
+    print("Dashboard: http://127.0.0.1:8000")
+    uvicorn.run(app, host="127.0.0.1", port=8000, log_level="warning")

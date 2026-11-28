@@ -79,6 +79,7 @@ class MeshManager(
     }
     private val recent = ArrayDeque<Pair<Long, String>>()    // (time, line to forward) for catch-up
     private val requestFailures = HashMap<String, Int>()      // endpointId -> failed requests in a row
+    private val dropped = HashSet<String>()                   // stale links we disconnected ourselves
     private var running = false
     private var radioProblem: String? = null                  // e.g. "Bluetooth is OFF" (set by the service)
 
@@ -115,6 +116,14 @@ class MeshManager(
     fun reconnect() {
         main.post {
             if (System.currentTimeMillis() - lastStartMs < 2_000) return@post   // double tap
+            // Already linked or a link is being set up: a full restart would throw that away and
+            // start from zero (the main cause of slow rejoins in field tests). Just rescan instead.
+            if (running && radioProblem == null && (connected.isNotEmpty() || pending.isNotEmpty())) {
+                log.write("reconnect_skipped", detail = if (connected.isNotEmpty()) "connected" else "connecting")
+                refreshDiscovery()
+                showState()
+                return@post
+            }
             radioProblem = null
             log.write("reconnect")
             stop()
@@ -171,7 +180,7 @@ class MeshManager(
         client.stopAdvertising()
         client.stopDiscovery()
         client.stopAllEndpoints()
-        connected.clear(); found.clear(); pending.clear(); requestFailures.clear()
+        connected.clear(); found.clear(); pending.clear(); requestFailures.clear(); dropped.clear()
         peersChanged()
     }
 
@@ -221,7 +230,7 @@ class MeshManager(
 
     private fun showState() {
         val headline = when {
-            radioProblem != null -> "$radioProblem – turn it on, then tap Connect to mesh"
+            radioProblem != null -> "$radioProblem – turn it on, the mesh rejoins by itself"
             !running -> "Not in the mesh – tap Connect to mesh"
             advState.startsWith("FAILED") || discState.startsWith("FAILED") ->
                 "This phone cannot use Nearby right now (retrying)"
@@ -319,11 +328,18 @@ class MeshManager(
                 log.write("reject_debug", detail = name)
                 return
             }
-            if (connected.any { (id, n) -> n == name && id != endpointId }) {
-                // Duplicate link to a phone we already talk to: keep the old one.
-                client.rejectConnection(endpointId)
-                log.write("reject_duplicate", detail = name)
-                return
+            val stale = connected.filter { (id, n) -> n == name && id != endpointId }.keys.toList()
+            if (stale.isNotEmpty()) {
+                // A phone we think we are linked to is asking to connect again. It only asks when it
+                // has NO link to us (requestConnection checks), so it lost ours: Bluetooth off/on,
+                // airplane mode or an app restart. Our old link is dead but Bluetooth only notices
+                // after ~25 s, so drop it now and take the new one instead of refusing it.
+                stale.forEach { id ->
+                    connected.remove(id); found.remove(id); dropped += id
+                    client.disconnectFromEndpoint(id)
+                }
+                log.write("replace_stale_link", detail = name)
+                peersChanged()
             }
             found[endpointId] = name
             pending += endpointId
@@ -357,6 +373,7 @@ class MeshManager(
 
         override fun onDisconnected(endpointId: String) {
             if (!running) return   // late callback after stop(): state is already cleared
+            if (dropped.remove(endpointId)) return   // a stale link we replaced on purpose
             val name = connected.remove(endpointId) ?: found[endpointId] ?: endpointId
             pending -= endpointId
             // The old endpoint id is useless now; the phone gets a fresh one when found again.

@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en" data-type="software" data-radius="soft" data-buttons="pill">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LifeLine: command post for reports from the phone mesh</title>
+<meta name="description" content="Triage field reports, send warnings and read the situation while the network is down.">
+<meta name="page-type" content="software">
+<meta name="site-kind" content="software">
+<meta name="theme-color" content="#f7f9fa">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<!-- tasteskill deal: palette cool-white-slate ("Frost and slate": off-white and slate neutrals with one
+     teal primary), type instrument (Instrument Sans + DM Mono, local files), radius soft, buttons pill,
+     mark arc. Light app shell: a navbar that scrolls away, KPI cards, the map at the centre. -->
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="navbar">
+  <div class="navbar__inner">
+    <a class="brand" href="#overview" aria-label="LifeLine, dashboard">
+      <span class="mark" data-mark="arc" aria-hidden="true"></span>
+      <span class="brand__text"><span class="brand__name">LifeLine</span><span class="brand__sub">Command post</span></span>
+    </a>
+    <nav aria-label="Views">
+      <ul class="navbar__links">
+        <li><a href="#overview" data-view-link="overview">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+          Dashboard</a></li>
+        <li><a href="#reports" data-view-link="reports">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/><path d="M8 9h8M8 12h5"/></svg>
+          Reports <span id="nav-open" class="count"></span></a></li>
+        <li><a href="#warnings" data-view-link="warnings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 20h19z"/><path d="M12 10v4.5M12 17.2v.3"/></svg>
+          Warnings</a></li>
+        <li><a href="#map" data-view-link="map">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-6.2-6.5-11a6.5 6.5 0 0 1 13 0c0 4.8-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></svg>
+          Map</a></li>
+        <li><a href="#briefing" data-view-link="briefing">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M9 11h7M9 14.5h7M9 18h4"/></svg>
+          Briefing</a></li>
+      </ul>
+    </nav>
+    <div class="navbar__tools">
+      <label class="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+        <span class="sr-only">Search reports</span>
+        <input id="search" type="search" placeholder="Search reports" autocomplete="off">
+      </label>
+      <ul class="health" aria-live="polite" aria-label="System status">
+        <li id="gw" class="dotline" data-state="warn">Gateway: checking</li>
+        <li id="ai" class="dotline" data-state="warn">AI: checking</li>
+      </ul>
+    </div>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <div class="top">
+    <div>
+      <h1 id="view-title">Dashboard</h1>
+      <p id="view-sub" class="top__sub">The live picture of the phone mesh, updated every 2 seconds.</p>
+    </div>
+    <div class="top__tools">
+      <span id="clock" class="clock" aria-label="Laptop time"></span>
+      <a class="btn btn--primary" href="#warnings">Send a warning</a>
+    </div>
+  </div>
+
+  <!-- Dashboard -->
+  <section class="view dash" data-view="overview" aria-label="Dashboard">
+    <ul class="kpis">
+      <li class="card kpi">
+        <div class="kpi__head"><h2>Open reports</h2><span id="kpi-open-d" class="delta"></span></div>
+        <p id="kpi-open" class="kpi__value">0</p>
+        <svg id="spark-open" class="spark" aria-hidden="true"></svg>
+      </li>
+      <li class="card kpi">
+        <div class="kpi__head"><h2>Critical</h2><span id="kpi-crit-d" class="delta"></span></div>
+        <p id="kpi-crit" class="kpi__value">0</p>
+        <svg id="spark-crit" class="spark" aria-hidden="true"></svg>
+      </li>
+      <li class="card kpi">
+        <div class="kpi__head"><h2>Phones active</h2><span id="kpi-phones-d" class="delta"></span></div>
+        <p id="kpi-phones" class="kpi__value">0</p>
+        <svg id="spark-phones" class="spark" aria-hidden="true"></svg>
+      </li>
+      <li class="card kpi">
+        <div class="kpi__head"><h2>Warnings heard</h2><span id="kpi-heard-d" class="delta"></span></div>
+        <p id="kpi-heard" class="kpi__value">0%</p>
+        <svg id="spark-heard" class="spark" aria-hidden="true"></svg>
+      </li>
+    </ul>
+
+    <article class="card map-card">
+      <div class="card__head">
+        <div>
+          <h2>Report positions</h2>
+          <p class="card__sub">Where reports came from, placed against each other. Hover a point to read it.</p>
+        </div>
+        <div class="tabs" role="group" aria-label="Show on the map">
+          <button type="button" data-map="open" aria-pressed="true">Open</button>
+          <button type="button" data-map="critical" aria-pressed="false">Critical</button>
+          <button type="button" data-map="all" aria-pressed="false">All</button>
+        </div>
+      </div>
+      <div class="map map--hero" data-map-box>
+        <svg id="map-overview" role="img" aria-label="Reports by position, coloured by urgency"></svg>
+        <div class="map__tip" hidden></div>
+        <p class="map__empty" hidden>No reports with a position yet.</p>
+      </div>
+      <ul class="legend" aria-label="Urgency colours">
+        <li data-u="3">Critical</li><li data-u="2">High</li><li data-u="1">Low</li><li data-u="0">No urgency</li>
+      </ul>
+    </article>
+
+    <div class="dash__bottom">
+      <article class="card">
+        <div class="card__head">
+          <h2>Recent reports</h2>
+          <div class="tabs" role="group" aria-label="Show reports">
+            <button type="button" data-filter="open" aria-pressed="true">Open</button>
+            <button type="button" data-filter="critical" aria-pressed="false">Critical</button>
+            <button type="button" data-filter="new" aria-pressed="false">Not seen</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th scope="col">Report</th><th scope="col">Phone</th><th scope="col">Status</th><th scope="col">Urgency</th></tr></thead>
+            <tbody id="latest"></tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card__head"><h2>Urgency mix</h2><span id="mix-total" class="card__sub"></span></div>
+        <div class="donut">
+          <svg id="donut" viewBox="0 0 120 120" role="img" aria-label="Open reports by urgency"></svg>
+          <p class="donut__centre"><span id="donut-n">0</span><span>open</span></p>
+        </div>
+        <ul id="mix-legend" class="legend legend--mix"></ul>
+      </article>
+    </div>
+  </section>
+
+  <!-- Reports -->
+  <section class="view" data-view="reports" aria-label="Reports" hidden>
+    <div class="bar">
+      <p id="triage-count" class="bar__text"></p>
+      <label class="toggle"><input type="checkbox" id="hide-resolved" checked> Hide resolved reports</label>
+    </div>
+    <div id="triage-list" class="reports"></div>
+  </section>
+
+  <!-- Warnings -->
+  <section class="view split" data-view="warnings" aria-label="Warnings" hidden>
+    <form id="warn-form" class="card form" novalidate>
+      <h2 class="form__title">New warning</h2>
+      <div class="field field--3">
+        <label for="w-hazard">Hazard</label>
+        <select id="w-hazard" name="hazard">
+          <option>FLOOD</option><option>FIRE</option><option>GAS</option>
+          <option>COLLAPSE</option><option>EARTHQUAKE</option><option>ALERT</option>
+        </select>
+      </div>
+      <div class="field field--3">
+        <label for="w-severity">Severity</label>
+        <select id="w-severity" name="severity">
+          <option value="critical">Critical</option><option value="high" selected>High</option>
+          <option value="medium">Medium</option><option value="low">Low</option>
+        </select>
+      </div>
+      <div class="field field--6">
+        <label for="w-action">What people must do</label>
+        <input id="w-action" name="action" type="text" maxlength="200" aria-describedby="w-action-err">
+        <span id="w-action-err" class="field__error" role="alert"></span>
+      </div>
+      <div class="field field--2">
+        <label for="w-lat">Latitude</label>
+        <input id="w-lat" name="lat" inputmode="decimal" value="52.52000" aria-describedby="w-lat-err">
+        <span id="w-lat-err" class="field__error"></span>
+      </div>
+      <div class="field field--2">
+        <label for="w-lon">Longitude</label>
+        <input id="w-lon" name="lon" inputmode="decimal" value="13.40500" aria-describedby="w-lon-err">
+        <span id="w-lon-err" class="field__error"></span>
+      </div>
+      <div class="field field--2">
+        <label for="w-radius">Radius in metres</label>
+        <input id="w-radius" name="radius_m" inputmode="numeric" value="2000" aria-describedby="w-radius-err">
+        <span id="w-radius-err" class="field__error"></span>
+      </div>
+      <div class="form__foot">
+        <button type="submit" class="btn btn--primary">Send warning</button>
+        <p id="warn-result" class="form__status" role="status"></p>
+      </div>
+    </form>
+    <div class="side-stack">
+      <div class="card">
+        <div class="card__head"><h2>Sent warnings</h2></div>
+        <div id="warn-list"></div>
+      </div>
+      <div class="card">
+        <div class="card__head"><h2>Phones in the mesh</h2><span id="stat-phones" class="card__sub"></span></div>
+        <ul id="phone-tiles" class="tiles"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- Map -->
+  <section class="view" data-view="map" aria-label="Map" hidden>
+    <div class="card map-card">
+      <div class="card__head">
+        <h2>All open reports</h2>
+        <ul class="legend legend--head" aria-label="Urgency colours">
+          <li data-u="3">Critical</li><li data-u="2">High</li><li data-u="1">Low</li><li data-u="0">No urgency</li>
+        </ul>
+      </div>
+      <div class="map map--tall" data-map-box>
+        <svg id="map-full" role="img" aria-label="Open reports by position, coloured by urgency"></svg>
+        <div class="map__tip" hidden></div>
+        <p class="map__empty" hidden>No reports with a position yet.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Briefing -->
+  <section class="view split split--wide" data-view="briefing" aria-label="Briefing" hidden>
+    <div class="card">
+      <div class="card__head">
+        <h2>Situation briefing</h2>
+        <button id="briefing-btn" class="btn btn--primary" type="button">Write briefing</button>
+      </div>
+      <p id="briefing-src" class="card__sub"></p>
+      <pre id="briefing-text" class="briefing">No briefing yet. Write one to summarise open reports, phones and warnings.</pre>
+    </div>
+    <div class="card">
+      <div class="card__head"><h2>Announcements</h2></div>
+      <div id="recordings" class="rec"><p class="card__sub">No recordings yet. Put audio files in backend/recordings.</p></div>
+    </div>
+  </section>
+</main>
+
+<dialog id="trace" aria-labelledby="trace-h">
+  <div class="dialog__head"><h2 id="trace-h">Trace <span id="trace-id" class="mono"></span></h2></div>
+  <div id="trace-body" class="dialog__body"></div>
+  <form method="dialog" class="dialog__foot"><button class="btn btn--secondary">Close trace</button></form>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

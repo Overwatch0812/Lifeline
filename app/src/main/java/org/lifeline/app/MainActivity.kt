@@ -1,6 +1,7 @@
 package org.lifeline.app
 
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -62,8 +63,44 @@ class MainActivity : ComponentActivity() {
             ).show()
         }
 
+    /** System dialog "LifeLine wants to turn on Bluetooth" – one tap on Allow. */
+    private val enableBluetooth =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+            if (r.resultCode != RESULT_OK) Toast.makeText(
+                this, "Bluetooth is still off – the mesh cannot work without it", Toast.LENGTH_LONG
+            ).show()
+        }
+    private var btAskedAt = 0L
+
+    /**
+     * Show the one-tap Bluetooth prompt. Apps may not switch it on silently (Android 13+).
+     * [force] = the user asked (button / notification); otherwise at most once a minute, so a
+     * "Deny" does not bring the dialog straight back on the next onResume.
+     */
+    private fun askForBluetooth(force: Boolean) {
+        val bt = getSystemService(BluetoothManager::class.java)?.adapter ?: return
+        if (bt.isEnabled) return
+        val now = System.currentTimeMillis()
+        if (!force && now - btAskedAt < 60_000) return
+        btAskedAt = now
+        val canAsk = Build.VERSION.SDK_INT < 31 || isGranted(Manifest.permission.BLUETOOTH_CONNECT)
+        val ok = canAsk && runCatching {
+            enableBluetooth.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+        }.isSuccess
+        if (!ok) {
+            Toast.makeText(this, "Turn ON Bluetooth – the mesh needs it", Toast.LENGTH_LONG).show()
+            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(MeshService.EXTRA_ENABLE_BT, false)) askForBluetooth(force = true)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.getBooleanExtra(MeshService.EXTRA_ENABLE_BT, false)) btAskedAt = 0L
         val prefs = Prefs(this)
         setContent {
             MaterialTheme {
@@ -85,18 +122,14 @@ class MainActivity : ComponentActivity() {
      * BLE / Wi-Fi, which the OS ties to the location switch) or when Bluetooth is off.
      * Permissions alone are not enough, so check the switches and send the user to turn them on.
      */
-    private fun checkRadios() {
+    private fun checkRadios(force: Boolean = false) {
         val lm = getSystemService(LocationManager::class.java)
         if (lm != null && !LocationManagerCompat.isLocationEnabled(lm)) {
             Toast.makeText(this, "Turn ON Location – phones cannot find each other without it", Toast.LENGTH_LONG).show()
             startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
             return
         }
-        val bt = getSystemService(BluetoothManager::class.java)?.adapter
-        if (bt != null && !bt.isEnabled) {
-            Toast.makeText(this, "Turn ON Bluetooth – the mesh needs it", Toast.LENGTH_LONG).show()
-            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-        }
+        askForBluetooth(force)
     }
 
     /** Nearby Connections refuses to advertise/discover without these. */
@@ -128,7 +161,7 @@ class MainActivity : ComponentActivity() {
     private fun connectToMesh() {
         val missing = requiredPermissions().filterNot(::isGranted)
         if (missing.isNotEmpty()) { askPermissions.launch(missing.toTypedArray()); return }
-        checkRadios()
+        checkRadios(force = true)
         val svc = MeshService.instance
         if (svc == null) startMesh() else svc.reconnect()
     }
@@ -163,6 +196,7 @@ private fun MeshScreen(prefs: Prefs, onConnect: () -> Unit) {
     val status by MeshService.status.collectAsState()
     val gateway by MeshService.gatewayStatus.collectAsState()
     val messages by MeshService.messages.collectAsState()
+    val acked by MeshService.acked.collectAsState()
 
     var text by remember { mutableStateOf("") }
     var gatewayOn by remember { mutableStateOf(prefs.gatewayMode) }
@@ -229,7 +263,20 @@ private fun MeshScreen(prefs: Prefs, onConnect: () -> Unit) {
         Text("Messages", style = MaterialTheme.typography.titleSmall)
         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
             if (messages.isEmpty()) item { Text("no messages yet", style = MaterialTheme.typography.bodySmall) }
-            items(messages) { m -> Text(m, style = MaterialTheme.typography.bodyLarge) }
+            items(messages) { m ->
+                if (m.warningId == null) {
+                    Text(m.text, style = MaterialTheme.typography.bodyLarge)
+                } else {
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        Text(m.text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
+                        if (m.warningId in acked) {
+                            Text("✓ confirmed", style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            Button(onClick = { MeshService.instance?.sendAck(m.warningId) }) { Text("I heard it") }
+                        }
+                    }
+                }
+            }
         }
 
     }

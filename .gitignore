@@ -20,3 +20,14 @@ local.properties
 # Built APKs (share via GitHub Releases instead)
 *.apk
 *.aab
+
+# Backend: local Python env and live data (SQLite, event log)
+backend/.venv/
+backend/data/
+__pycache__/
+
+# Local AI tooling and design-check output (not part of the app)
+.agents/
+.claude/
+.taste-skill/
+skills-lock.json

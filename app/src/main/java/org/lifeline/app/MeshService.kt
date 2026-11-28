@@ -31,6 +31,9 @@ import java.util.concurrent.TimeUnit
  *   - every 3 s GET /gateway/outbox -> signed W lines are sent into the mesh
  * And sends a heartbeat (H) every 60 s.
  */
+/** One line in the Messages list. warningId != null -> show an "I heard it" button. */
+data class UiMessage(val text: String, val warningId: String? = null)
+
 class MeshService : Service(), MeshManager.Listener {
 
     companion object {
@@ -41,8 +44,10 @@ class MeshService : Service(), MeshManager.Listener {
         val logLines = MutableStateFlow<List<String>>(emptyList())
         val status = MutableStateFlow("starting…")
         val gatewayStatus = MutableStateFlow("")
-        /** Text reports (M) sent or received, newest first, e.g. "17B9 → me: hello". */
-        val messages = MutableStateFlow<List<String>>(emptyList())
+        /** Reports (M) and warnings (W), newest first. */
+        val messages = MutableStateFlow<List<UiMessage>>(emptyList())
+        /** Warning ids this phone already confirmed with "I heard it". */
+        val acked = MutableStateFlow<Set<String>>(emptySet())
 
         /** Hook for the warning player: called for every NEW message (W, A, …) on this phone. */
         @Volatile var onMessageHook: ((MeshMsg, String?) -> Unit)? = null
@@ -50,8 +55,12 @@ class MeshService : Service(), MeshManager.Listener {
         private const val CHANNEL = "mesh"
         private const val WARN_CHANNEL = "warnings"
         private const val NOTIF_ID = 1
+        private const val BT_NOTIF_ID = 2
+        /** MainActivity extra: show the system "turn on Bluetooth" prompt right away. */
+        const val EXTRA_ENABLE_BT = "enable_bt"
         private const val HEARTBEAT_S = 60L
         private const val OUTBOX_POLL_S = 3L
+        private const val PENDING_MAX = 1000          // gateway queue cap; the oldest go first when full
     }
 
     lateinit var prefs: Prefs
@@ -66,8 +75,11 @@ class MeshService : Service(), MeshManager.Listener {
     private val btReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
-                BluetoothAdapter.STATE_OFF -> mesh.radioOff("Bluetooth is OFF")
-                BluetoothAdapter.STATE_ON -> mesh.reconnect()
+                BluetoothAdapter.STATE_OFF -> { mesh.radioOff("Bluetooth is OFF"); showBluetoothOff() }
+                BluetoothAdapter.STATE_ON -> {
+                    getSystemService(NotificationManager::class.java).cancel(BT_NOTIF_ID)
+                    mesh.reconnect()
+                }
             }
         }
     }
@@ -106,6 +118,7 @@ class MeshService : Service(), MeshManager.Listener {
         )
         if (getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == false) {
             mesh.radioOff("Bluetooth is OFF")
+            showBluetoothOff()
         }
 
         bg.scheduleWithFixedDelay({ sendHeartbeat() }, 15, HEARTBEAT_S, TimeUnit.SECONDS)
@@ -131,8 +144,10 @@ class MeshService : Service(), MeshManager.Listener {
         mesh.send(Protocol.report(prefs.nextMessageId(), lat, lon, text))
     }
 
-    /** Call this when the person taps "I heard it". */
+    /** Call this when the person taps "I heard it". Once per warning. */
     fun sendAck(warningId: String) {
+        if (warningId in acked.value) return
+        acked.value = acked.value + warningId
         mesh.send(Protocol.ack(prefs.nextMessageId(), warningId, prefs.deviceId))
     }
 
@@ -147,7 +162,7 @@ class MeshService : Service(), MeshManager.Listener {
             val line = if (fromName == null) "me: $text"
                        else if (origin == fromName) "$origin: $text"
                        else "$origin (via $fromName): $text"
-            messages.value = (listOf(line) + messages.value).take(100)
+            messages.value = (listOf(UiMessage(line)) + messages.value).take(100)
         }
         if (msg.type == 'W') {
             // W rest = issued|expires|speakAt|lat,lon,radius|hazard|action|severity|signature
@@ -157,21 +172,63 @@ class MeshService : Service(), MeshManager.Listener {
             val severity = f.getOrNull(6).orEmpty()
             val line = "⚠ WARNING [$severity] $hazard: $action" +
                 (if (fromName != null) "  (via $fromName)" else "  (from laptop)")
-            messages.value = (listOf(line) + messages.value).take(100)
+            messages.value = (listOf(UiMessage(line, warningId = msg.id)) + messages.value).take(100)
             showWarningNotification(msg.id, "$hazard – $severity", action)
         }
         // Gateway: forward reports, confirmations and heartbeats to the laptop. Never send W back.
+        // They wait in a saved queue until the laptop takes them, so nothing is lost while it is unreachable.
         if (prefs.gatewayMode && msg.type in setOf('M', 'A', 'H')) {
-            bg.execute {
-                val code = gateway.ingest(msg.raw)
-                when {
-                    code in 200..299 -> log.write("ingest_ok", msg.id)
-                    code == 401 || code == 403 -> setGateway("GATEWAY (wrong token)")
-                    code == -1 -> setGateway("GATEWAY (laptop NOT reachable)")
-                    else -> log.write("ingest_http_$code", msg.id, detail = gateway.lastError)
+            queueForLaptop(msg)
+            bg.execute { flushToLaptop() }
+        }
+    }
+
+    // ------------------------------------------------------------------ gateway queue
+
+    private val pendingFile by lazy { java.io.File(filesDir, "gateway_pending.txt") }
+    private val pending: MutableList<String> by lazy {
+        runCatching { pendingFile.readLines().filter { it.isNotBlank() }.toMutableList() }.getOrDefault(mutableListOf())
+    }
+
+    private fun queueForLaptop(msg: MeshMsg) {
+        synchronized(pending) {
+            if (pending.any { it.split("|").getOrNull(1) == msg.id }) return
+            if (msg.type == 'H') {
+                // only the newest heartbeat per phone matters: H rest = deviceId|time|battery|peers
+                val device = msg.rest.substringBefore('|')
+                pending.removeAll { it.startsWith("H|") && it.split("|").getOrNull(3) == device }
+            }
+            pending.add(msg.raw)
+            while (pending.size > PENDING_MAX) pending.removeAt(0)
+            savePending()
+        }
+    }
+
+    private fun savePending() {
+        runCatching { pendingFile.writeText(pending.joinToString("\n")) }
+    }
+
+    /** Send waiting messages to the laptop in order; stop at the first one it can't take. Runs on bg. */
+    private fun flushToLaptop() {
+        if (!prefs.gatewayMode) return
+        var sent = 0
+        while (true) {
+            val raw = synchronized(pending) { pending.firstOrNull() } ?: break
+            val id = raw.split("|").getOrNull(1).orEmpty()
+            val code = gateway.ingest(raw)
+            when {
+                code == -1 -> { setGateway("GATEWAY (laptop NOT reachable)"); break }
+                code == 401 || code == 403 -> { setGateway("GATEWAY (wrong token)"); break }
+                code in 500..599 -> { log.write("ingest_http_$code", id, detail = gateway.lastError); break }
+                // 2xx: taken. Other 4xx: the laptop will never take this line, so drop it rather than block the queue.
+                else -> {
+                    if (code in 200..299) { log.write("ingest_ok", id); sent++ }
+                    else log.write("ingest_http_$code", id, detail = gateway.lastError)
+                    synchronized(pending) { pending.remove(raw); savePending() }
                 }
             }
         }
+        if (sent > 1) log.write("gateway_backlog_sent", detail = "$sent messages")
     }
 
     override fun onPeersChanged(names: List<String>) {
@@ -202,6 +259,8 @@ class MeshService : Service(), MeshManager.Listener {
             return
         }
         setGateway("GATEWAY (laptop OK)")
+        // The laptop is reachable: send anything that waited while it was not.
+        flushToLaptop()
         // The seen-set in MeshManager drops warnings that were already injected.
         warnings.forEach { mesh.send(it) }
     }
@@ -260,6 +319,35 @@ class MeshService : Service(), MeshManager.Listener {
             .setAutoCancel(true)
             .build()
         runCatching { nm.notify(id.hashCode(), n) }   // no POST_NOTIFICATIONS: still in Messages list
+    }
+
+    /**
+     * Bluetooth went off (often airplane mode). Apps may not switch it on by themselves since
+     * Android 13, so the next best thing: an alert whose tap shows the one-tap system prompt.
+     */
+    private fun showBluetoothOff() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(WARN_CHANNEL, "Lifeline warnings", NotificationManager.IMPORTANCE_HIGH)
+        )
+        val turnOn = PendingIntent.getActivity(
+            this, BT_NOTIF_ID,
+            Intent(this, MainActivity::class.java)
+                .putExtra(EXTRA_ENABLE_BT, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val n = NotificationCompat.Builder(this, WARN_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setContentTitle("Mesh stopped: Bluetooth is off")
+            .setContentText("Tap to turn it back on. Airplane mode switches it off.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(turnOn)
+            .addAction(0, "Turn on Bluetooth", turnOn)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .build()
+        runCatching { nm.notify(BT_NOTIF_ID, n) }
     }
 
     private fun updateNotification() {
