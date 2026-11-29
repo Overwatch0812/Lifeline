@@ -1,5 +1,7 @@
-# Minimums are the versions tested here; they include the fixes security scanners (Aikido) flag.
-fastapi>=0.165
-starlette>=1.10
-uvicorn>=0.55
-cryptography>=50.0.2
+# Exact versions tested here (pinned so security scanners such as Aikido can see what is installed).
+fastapi==0.165.0
+starlette==1.10.0
+uvicorn==0.55.0
+cryptography==50.0.2
+pydantic==2.14.4
+pydantic_core==2.50.5

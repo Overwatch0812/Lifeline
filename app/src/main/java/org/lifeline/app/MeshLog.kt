@@ -19,11 +19,6 @@ import java.util.concurrent.Executors
 class MeshLog(context: Context, private val deviceId: String) {
 
     private val file = File(context.filesDir, "mesh_log.jsonl")
-
-    init {
-        // Older versions wrote to external storage: remove that copy so it is not left readable.
-        runCatching { context.getExternalFilesDir(null)?.let { File(it, "mesh_log.jsonl").delete() } }
-    }
     private val io = Executors.newSingleThreadExecutor()
 
     /** Optional: the screen shows the last lines. */
