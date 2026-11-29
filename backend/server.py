@@ -5,8 +5,10 @@ LifeLine command-post backend (FastAPI). Runs on the coordinator's laptop, no in
                                          /gateway/outbox  (warnings going into the mesh)
   Dashboard (browser, http://127.0.0.1:8000)  -->  /api/*
 
-Run:   backend\.venv\Scripts\python backend\server.py          (or: uvicorn server:app from backend/)
-Env:   LIFELINE_GATEWAY_TOKEN   token the gateway phone must send (empty = accept any; dev only)
+Run:   start.ps1  (or npm run dev) from the project folder: venv, packages, .env, USB link, server.
+Env:   backend/.env (copy of .env.example; real shell variables win):
+       LIFELINE_GATEWAY_TOKEN   token the gateway phone must send (empty = accept any; dev only)
+       LIFELINE_DATA_DIR        where the database and event log live (default backend/data)
        DISTILL_URL              the distill model API (see ai.py)
 
 Roadmap (one step at a time):
@@ -18,6 +20,11 @@ Roadmap (one step at a time):
 """
 from __future__ import annotations
 
+import env
+
+env.load()   # before the modules below read their settings
+
+import hmac
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -55,7 +62,8 @@ ai_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai")
 # ----------------------------------------------------------------------------- gateway (phone)
 
 def _check_token(request: Request) -> None:
-    if GATEWAY_TOKEN and request.headers.get("X-Gateway-Token", "").strip() != GATEWAY_TOKEN:
+    sent = request.headers.get("X-Gateway-Token", "").strip()
+    if GATEWAY_TOKEN and not hmac.compare_digest(sent.encode(), GATEWAY_TOKEN.encode()):
         raise HTTPException(401, "bad gateway token")
 
 
@@ -217,6 +225,25 @@ def briefing():
     return {"source": "template (Gemma not connected yet)", "text": "\n".join(lines)}
 
 
+class ClearData(BaseModel):
+    confirm: Literal["CLEAR"]   # guards against an accidental call
+
+
+@app.post("/api/clear-data")
+def clear_data(body: ClearData):
+    """Dashboard "Clear test data": empty reports, warnings and confirmations.
+
+    Connected phones are kept: they are live state, not test data. The warning counter is kept on
+    purpose: phones remember warning ids they have seen, so a new CP-1 after a reset would be
+    dropped by the mesh as a repeat. The event log is archived, not lost.
+    """
+    counts = {t: db.q(f"SELECT COUNT(*) AS n FROM {t}")[0]["n"] for t in db.CLEARABLE}
+    db.clear_live_data()
+    archived = history.archive()
+    history.record("data_cleared", **counts, archived_log=archived)
+    return {"ok": True, "cleared": counts, "archived_log": archived}
+
+
 @app.get("/api/recordings")
 def recordings():
     RECORDINGS.mkdir(exist_ok=True)
@@ -251,7 +278,7 @@ def index():
 
 if __name__ == "__main__":
     import uvicorn
-    print(f"Gateway token: {'required' if GATEWAY_TOKEN else 'NOT checked (set LIFELINE_GATEWAY_TOKEN)'}")
+    print(f"Gateway token: {'required' if GATEWAY_TOKEN else 'NOT checked (set LIFELINE_GATEWAY_TOKEN in backend/.env)'}")
     print(f"AI: {ai.status()}")
     print("Dashboard: http://127.0.0.1:8000")
     uvicorn.run(app, host="127.0.0.1", port=8000, log_level="warning")

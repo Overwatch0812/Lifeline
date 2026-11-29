@@ -4,12 +4,14 @@ The append-only history of every event goes to ClickHouse later (step 3); see hi
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 import time
 from pathlib import Path
 
-DB_PATH = Path(__file__).parent / "data" / "lifeline.db"
+DATA_DIR = Path(os.environ.get("LIFELINE_DATA_DIR") or Path(__file__).parent / "data")
+DB_PATH = DATA_DIR / "lifeline.db"
 _lock = threading.Lock()
 
 SCHEMA = """
@@ -60,7 +62,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 
 
 def connect() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(exist_ok=True)
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(DB_PATH, check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
@@ -86,6 +88,21 @@ def x(sql: str, args: tuple = ()) -> int:
 
 def now() -> int:
     return int(time.time())
+
+
+CLEARABLE = ("acks", "warnings", "incidents")
+
+
+def clear_live_data(include_phones: bool = False) -> None:
+    """Empty reports, warnings and confirmations in one transaction.
+
+    Phones are kept by default: they are the live picture of the mesh, not test data.
+    Meta is always kept (the warning counter), so warning ids never repeat: phones would drop a
+    reused id as already seen."""
+    with _lock:
+        with _con:
+            for table in CLEARABLE + (("phones",) if include_phones else ()):
+                _con.execute(f"DELETE FROM {table}")
 
 
 def next_warning_id() -> str:

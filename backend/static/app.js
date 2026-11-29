@@ -440,6 +440,27 @@ async function showTrace(id) {
 }
 
 $("hide-resolved").addEventListener("change", () => last && renderTriage(last));
+
+// ---------------------------------------------------------------- clear test data
+
+$("clear-data").addEventListener("click", async () => {
+  const btn = $("clear-data");
+  const n = last ? `${last.incidents.length} report(s) and ${last.warnings.length} warning(s)` : "all reports and warnings";
+  if (!confirm(`Delete ${n} and their confirmations?\n\n` +
+               "Connected phones stay. The event log is archived, not deleted.")) return;
+  btn.disabled = true;
+  try {
+    const r = await api("/api/clear-data", { method: "POST", body: JSON.stringify({ confirm: "CLEAR" }) });
+    localStorage.removeItem(SAMPLE_KEY);   // the trend lines start fresh too
+    btn.textContent = `Cleared ${r.cleared.incidents} report(s)`;
+    await refresh();
+  } catch (e) {
+    btn.textContent = "Could not clear";
+    console.error(e);
+  } finally {
+    setTimeout(() => { btn.textContent = "Clear test data"; btn.disabled = false; }, 2500);
+  }
+});
 showView();
 refresh();
 loadRecordings().catch(() => {});

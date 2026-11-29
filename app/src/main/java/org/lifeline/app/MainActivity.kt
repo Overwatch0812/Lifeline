@@ -26,7 +26,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -197,6 +200,8 @@ private fun MeshScreen(prefs: Prefs, onConnect: () -> Unit) {
     val gateway by MeshService.gatewayStatus.collectAsState()
     val messages by MeshService.messages.collectAsState()
     val acked by MeshService.acked.collectAsState()
+    val waitingCount by MeshService.pendingCount.collectAsState()
+    var confirmDiscard by remember { mutableStateOf(false) }
 
     var text by remember { mutableStateOf("") }
     var gatewayOn by remember { mutableStateOf(prefs.gatewayMode) }
@@ -217,7 +222,31 @@ private fun MeshScreen(prefs: Prefs, onConnect: () -> Unit) {
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Connect to mesh") }
         }
-        if (gateway.isNotEmpty()) Text(gateway, style = MaterialTheme.typography.titleMedium)
+        if (gateway.isNotEmpty()) {
+            val waiting = if (waitingCount > 0) " – $waitingCount message${if (waitingCount == 1) "" else "s"} waiting" else ""
+            Text(gateway + waiting, style = MaterialTheme.typography.titleMedium)
+        }
+        if (gatewayOn && waitingCount > 0) {
+            OutlinedButton(onClick = { confirmDiscard = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("Discard waiting messages")
+            }
+        }
+        if (confirmDiscard) {
+            AlertDialog(
+                onDismissRequest = { confirmDiscard = false },
+                title = { Text("Discard $waitingCount waiting message${if (waitingCount == 1) "" else "s"}?") },
+                text = {
+                    Text("They have not reached the laptop yet. Once discarded they are gone for good. " +
+                        "Keep them if they could be real reports: they are sent as soon as the laptop accepts this phone.")
+                },
+                confirmButton = {
+                    TextButton(onClick = { MeshService.instance?.discardPending(); confirmDiscard = false }) {
+                        Text("Discard")
+                    }
+                },
+                dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep") } },
+            )
+        }
 
         OutlinedTextField(
             value = text, onValueChange = { text = it.take(Protocol.MAX_TEXT) },

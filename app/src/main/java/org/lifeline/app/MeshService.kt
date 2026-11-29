@@ -44,6 +44,8 @@ class MeshService : Service(), MeshManager.Listener {
         val logLines = MutableStateFlow<List<String>>(emptyList())
         val status = MutableStateFlow("starting…")
         val gatewayStatus = MutableStateFlow("")
+        /** Reports and confirmations the gateway holds because the laptop has not taken them yet. */
+        val pendingCount = MutableStateFlow(0)
         /** Reports (M) and warnings (W), newest first. */
         val messages = MutableStateFlow<List<UiMessage>>(emptyList())
         /** Warning ids this phone already confirmed with "I heard it". */
@@ -101,6 +103,7 @@ class MeshService : Service(), MeshManager.Listener {
         // mesh.shouldRelay = { m -> m.type != 'W' || WarningLogic.verify(m.raw) }
 
         gateway = GatewayClient(token = { prefs.gatewayToken })
+        synchronized(pending) { pendingCount.value = pending.count { !it.startsWith("H|") } }   // saved from last run
 
         // Keep the CPU awake with the screen off, otherwise Doze stops the mesh on battery
         // (it works while plugged into a laptop because Doze never runs while charging).
@@ -204,8 +207,22 @@ class MeshService : Service(), MeshManager.Listener {
         }
     }
 
+    /** Call with the pending lock held, after every change to the list. */
     private fun savePending() {
         runCatching { pendingFile.writeText(pending.joinToString("\n")) }
+        // Reports and "I heard it" only: heartbeats are housekeeping, counting them would confuse.
+        pendingCount.value = pending.count { !it.startsWith("H|") }
+    }
+
+    /** "Discard waiting messages" button: drop everything the laptop has not taken yet. */
+    fun discardPending() {
+        val n = synchronized(pending) {
+            val n = pending.size
+            pending.clear()
+            savePending()
+            n
+        }
+        log.write("gateway_discarded", detail = "$n messages")
     }
 
     /** Send waiting messages to the laptop in order; stop at the first one it can't take. Runs on bg. */
