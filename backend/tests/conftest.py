@@ -19,6 +19,8 @@ os.environ["LIFELINE_DATA_DIR"] = tempfile.mkdtemp(prefix="lifeline-test-")
 os.environ["LIFELINE_GATEWAY_TOKEN"] = TOKEN
 os.environ["DISTILL_URL"] = ""
 os.environ["LIFELINE_LOCAL_CLIENTS"] = "127.0.0.1,::1,testclient"   # TestClient's own address = this laptop
+for _k in ("VONAGE_API_KEY", "VONAGE_API_SECRET", "RESCUE_SMS_TO"):
+    os.environ[_k] = ""                     # never a real SMS from a test, whatever backend/.env says
 os.environ["LLAMA_URL"] = "http://127.0.0.1:9/v1"   # no Gemma in tests, even if one runs on this laptop
 os.environ["LIFELINE_KEY_DIR"] = tempfile.mkdtemp(prefix="lifeline-test-keys-")   # never the real key
 # Test-only signing key, DERIVED from a public label at run time (no key material in the repo).

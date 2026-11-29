@@ -48,6 +48,7 @@ import db
 import history
 import protocol
 import signing
+import sms
 
 HERE = Path(__file__).parent
 RECORDINGS = HERE / "recordings"           # Gradium announcement recordings (.mp3/.wav/.ogg)
@@ -292,6 +293,7 @@ def _store_rating(r: protocol.Report, res: dict) -> None:
     db.x("UPDATE incidents SET urgency=?, urgency_src=?, ai_category=?, ai_summary=?, ai_raw=?, updated_at=? "
          "WHERE id=?",
          (res["urgency"], res["source"], res["category"], res["summary"], res["raw"], db.now(), r.id))
+    sms.notify(r.id, r.text, r.lat, r.lon, res)   # rescue team's phone (queued, never blocks)
 
 
 @app.get("/gateway/outbox")
@@ -328,6 +330,7 @@ def state():
         "gateway": {"online": last_poll is not None and now - last_poll <= GATEWAY_ONLINE_S,
                     "last_poll": last_poll},
         "ai": ai.status(),
+        "sms": sms.status(),
         "phones": phones,
         "phones_active": sum(1 for p in phones if now - p["last_seen"] <= 180),
         "incidents": incidents,
@@ -451,6 +454,15 @@ def clear_data(body: ClearData):
     return {"ok": True, "cleared": counts, "archived_log": archived}
 
 
+@app.post("/api/sms/test")
+def sms_test():
+    """Send a test SMS to the rescue team's number(s) to check the Vonage setup."""
+    try:
+        return {"ok": True, "detail": sms.send_test()}
+    except RuntimeError as e:
+        raise HTTPException(503, str(e))
+
+
 @app.get("/api/public-key")
 def public_key():
     """The key the phones check warnings with. The app shows the same fingerprint if it matches."""
@@ -504,6 +516,7 @@ if __name__ == "__main__":
     cert, key = tls.ensure()
     print(f"Gateway certificate: {tls.fingerprint()[:16]}… (the app is built with it)")
     print(f"AI: {ai.status()}")
+    print(f"SMS: {sms.status()}")
     print(f"AI: briefing by Gemma at {briefing.LLAMA_URL} (template if it is not running)")
     print("Dashboard: http://127.0.0.1:8000 (this laptop only)")
     print(f"Gateway (phones): https://<this laptop>:{GATEWAY_TLS_PORT} (USB: 127.0.0.1:{GATEWAY_TLS_PORT})")
