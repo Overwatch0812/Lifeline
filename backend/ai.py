@@ -6,8 +6,10 @@ Step 2 plugs in the distill model (Ollama, built by a teammate). Agree on this c
     POST $DISTILL_URL            body: {"id": "B313-165", "text": "...", "lat": 52.5, "lon": 13.4}
     200 ->  {"urgency": 0-3, "category": "medical|fire|flood|trapped|other", "summary": "..."}
 
-Set it before starting the backend, e.g.:   set DISTILL_URL=http://127.0.0.1:11500/analyze
-Until then a KEYWORD FALLBACK is used, and the dashboard labels it as such: it is not AI.
+The model service is model_service/serve.py (Gemma 4 E2B + our LoRA in llama-server). start.ps1
+starts it with the backend and sets DISTILL_URL (or set DISTILL_URL yourself).
+Without it a KEYWORD FALLBACK is used, and the dashboard labels it as such: it is not AI.
+The service also returns "report" (people, injured, trapped, needs, hazard, place, note): stored in ai_raw.
 The human always decides — the dashboard shows the original message next to this reading.
 """
 from __future__ import annotations
@@ -17,6 +19,7 @@ import os
 import urllib.request
 
 DISTILL_URL = os.environ.get("DISTILL_URL", "").strip()
+TIMEOUT_S = float(os.environ.get("DISTILL_TIMEOUT_S", "90"))
 
 # Fallback only. English + common Hindi/Hinglish words seen in tests.
 _KEYWORDS = {
@@ -40,7 +43,8 @@ def analyze(report_id: str, text: str, lat: float | None, lon: float | None) -> 
         try:
             body = json.dumps({"id": report_id, "text": text, "lat": lat, "lon": lon}).encode()
             req = urllib.request.Request(DISTILL_URL, body, {"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=30) as r:
+            # CPU-only laptops: ~7 s per message, the first one after start up to ~25 s, plus queueing.
+            with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
                 res = json.load(r)
             return {
                 "urgency": max(0, min(3, int(res.get("urgency", 0)))),

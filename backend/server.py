@@ -26,16 +26,18 @@ env.load()   # before the modules below read their settings
 
 import hmac
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import ai
+import briefing
 import db
 import history
 import protocol
@@ -208,23 +210,54 @@ def create_warning(body: NewWarning):
     return {"ok": True, "id": w.id, "line": line}
 
 
+TEMPLATE_SRC = "template (Gemma not running)"
+GEMMA_SRC = "Gemma (check against the reports)"
+
+
 @app.get("/api/briefing")
-def briefing():
-    """Situation summary. Step 2: Gemma writes this; for now a plain count-based draft."""
+def briefing_json():
+    """The whole briefing at once. The dashboard uses /api/briefing/stream (shows text as it comes).
+    Gemma keeps running (start.ps1 starts it with the backend); this only asks it."""
     s = state()
-    open_inc = [i for i in s["incidents"] if i["status"] != "resolved"]
-    urgent = [i for i in open_inc if i["urgency"] >= 3]
-    lines = [
-        f"{len(open_inc)} open incident(s), {len(urgent)} critical.",
-        f"{s['phones_active']} phone(s) active in the last 3 minutes; gateway "
-        f"{'online' if s['gateway']['online'] else 'OFFLINE'}.",
-    ]
-    for i in urgent[:5]:
-        lines.append(f"- {i['phone']}: \"{i['text'][:80]}\" ({i['status']})")
-    if s["warnings"]:
-        w = s["warnings"][0]
-        lines.append(f"Last warning {w['id']} ({w['hazard']}): confirmed by {w['confirmed']} phone(s).")
-    return {"source": "template (Gemma not connected yet)", "text": "\n".join(lines)}
+    f = briefing.facts(s)
+    try:
+        text, secs = briefing.write(f)
+        if text:
+            history.record("briefing", source="gemma", seconds=round(secs, 1))
+            return {"source": GEMMA_SRC, "text": text}
+    except Exception as e:
+        history.record("briefing_failed", detail=f"{type(e).__name__}: {e}"[:200])
+    return {"source": TEMPLATE_SRC, "text": briefing.template(s)}
+
+
+@app.get("/api/briefing/stream")
+def briefing_stream():
+    """Plain-text stream: Gemma's words as they are written. Header X-Briefing-Source says who wrote it.
+    An unchanged picture comes from the cache; Gemma not running -> the template."""
+    s = state()
+    f = briefing.facts(s)
+    hit = briefing.cached(f)
+    if hit:
+        return StreamingResponse(iter([hit]), media_type="text/plain; charset=utf-8",
+                                 headers={"X-Briefing-Source": GEMMA_SRC, "X-Briefing-Cached": "1"})
+    try:
+        pieces = briefing.stream(f)            # connects now: a dead model fails here, not mid-stream
+    except Exception as e:
+        history.record("briefing_failed", detail=f"{type(e).__name__}: {e}"[:200])
+        return StreamingResponse(iter([briefing.template(s)]), media_type="text/plain; charset=utf-8",
+                                 headers={"X-Briefing-Source": TEMPLATE_SRC})
+
+    def body():
+        t0 = time.time()
+        try:
+            yield from pieces
+            history.record("briefing", source="gemma", seconds=round(time.time() - t0, 1))
+        except Exception as e:
+            history.record("briefing_failed", detail=f"{type(e).__name__}: {e}"[:200])
+            yield "\n\n[The model stopped. Write the briefing again, or read the reports directly.]"
+
+    return StreamingResponse(body(), media_type="text/plain; charset=utf-8",
+                             headers={"X-Briefing-Source": GEMMA_SRC, "Cache-Control": "no-store"})
 
 
 class ClearData(BaseModel):
@@ -289,5 +322,6 @@ if __name__ == "__main__":
     print(f"Gateway token: {'required' if GATEWAY_TOKEN else 'NOT checked (set LIFELINE_GATEWAY_TOKEN in backend/.env)'}")
     print(f"Warning signing key: {signing.fingerprint()} (the app screen must show the same)")
     print(f"AI: {ai.status()}")
+    print(f"AI: briefing by Gemma at {briefing.LLAMA_URL} (template if it is not running)")
     print("Dashboard: http://127.0.0.1:8000")
     uvicorn.run(app, host="127.0.0.1", port=8000, log_level="warning")

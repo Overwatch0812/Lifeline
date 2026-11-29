@@ -3,11 +3,12 @@
 #   .\start.ps1            set up (first run), link the USB phones, start the backend, open the dashboard
 #   .\start.ps1 -Test      run the backend tests instead
 #   .\start.ps1 -NoBrowser don't open the browser
+#   .\start.ps1 -NoAI      never start Gemma (briefing = plain template)
 #   npm run dev / npm test do the same
 #
 # First run: creates backend\.venv, installs the packages and creates backend\.env with a random
 # gateway token (type the same token into the app: Gateway mode -> Gateway token).
-param([switch]$Test, [switch]$NoBrowser)
+param([switch]$Test, [switch]$NoBrowser, [switch]$NoAI)
 
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
@@ -90,7 +91,76 @@ if ($Adb) {
     Say "adb not found: the gateway phone cannot reach the laptop over USB. Install Android platform-tools."
 }
 
-# ---------------------------------------------------------------- 5. open the dashboard once it answers
+# ---------------------------------------------------------------- 5. AI model (kept running)
+# The friend's trained model: llama-server with Gemma 4 E2B + models\lifeline-lora.gguf (port 8081)
+# and model_service\serve.py (port 11500), which reads every report. The briefing asks the same
+# llama-server with the adapter switched off. Both stay up until Ctrl+C. Already running? Reused.
+$aiProcs = @()
+function Test-Port($port) { try { return (New-Object Net.Sockets.TcpClient("127.0.0.1", $port)).Connected } catch { return $false } }
+function Find-LlamaServer {
+    if ($env:LLAMA_SERVER) { return $env:LLAMA_SERVER }
+    $c = Get-Command llama-server -ErrorAction SilentlyContinue; if ($c) { return $c.Source }
+    $pkgs = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages"
+    if (Test-Path $pkgs) { $f = Get-ChildItem $pkgs -Recurse -Filter llama-server.exe -ErrorAction SilentlyContinue | Select-Object -First 1; if ($f) { return $f.FullName } }
+    return $null
+}
+function Find-BaseModel {
+    if ($env:LIFELINE_BASE_MODEL) { return $env:LIFELINE_BASE_MODEL }
+    $root = if ($env:OLLAMA_MODELS) { $env:OLLAMA_MODELS } else { Join-Path $HOME ".ollama\models" }
+    $manifest = Join-Path $root "manifests\registry.ollama.ai\library\gemma4\e2b"
+    if (Test-Path $manifest) {
+        $layer = (Get-Content $manifest -Raw | ConvertFrom-Json).layers | Where-Object { $_.mediaType -eq "application/vnd.ollama.image.model" } | Select-Object -First 1
+        if ($layer) { $blob = Join-Path $root ("blobs\" + ($layer.digest -replace ":", "-")); if (Test-Path $blob) { return $blob } }
+    }
+    $cache = Join-Path $env:LOCALAPPDATA "llama.cpp"
+    if (Test-Path $cache) { $f = Get-ChildItem $cache -Recurse -Filter *.gguf -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "gemma-4-E2B" -and $_.Name -notmatch "mmproj" } | Select-Object -First 1; if ($f) { return $f.FullName } }
+    return $null
+}
+
+if ($NoAI) {
+    Say "AI: off (-NoAI). Reports use the keyword guess, briefings the plain template."
+} else {
+    $Lora = Join-Path $PSScriptRoot "models\lifeline-lora.gguf"
+    $Logs = Join-Path $Backend "data"; New-Item -ItemType Directory -Force $Logs | Out-Null
+    $modelUp = Test-Port 8081
+    if ($modelUp) {
+        Say "AI: a model is already running on port 8081; using it."
+    } else {
+        $exe = Find-LlamaServer; $base = Find-BaseModel
+        if (-not $exe) { Say "AI: llama-server not installed (winget install ggml.llamacpp). Running without the model." }
+        elseif (-not $base) { Say "AI: no Gemma 4 E2B model file (ollama pull gemma4:e2b, or set LIFELINE_BASE_MODEL). Running without the model." }
+        elseif (-not (Test-Path $Lora)) { Say "AI: the LifeLine adapter is missing ($Lora). Running without the model." }
+        else {
+            Say "AI: loading the model (Gemma 4 E2B + LifeLine adapter), about a minute..."
+            $aiProcs += Start-Process $exe -PassThru -WindowStyle Hidden `
+                -ArgumentList @("-m", "`"$base`"", "--lora", "`"$Lora`"", "--host", "127.0.0.1", "--port", "8081", "--jinja", "-c", "4096") `
+                -RedirectStandardOutput (Join-Path $Logs "llama-server.log") -RedirectStandardError (Join-Path $Logs "llama-server.err.log")
+            for ($i = 0; $i -lt 240 -and -not $modelUp; $i++) {
+                if ($aiProcs[-1].HasExited) { break }
+                try { Invoke-WebRequest "http://127.0.0.1:8081/health" -UseBasicParsing -TimeoutSec 2 | Out-Null; $modelUp = $true } catch { Start-Sleep 1 }
+            }
+            if (-not $modelUp) { Say "AI: the model did not start; see backend\data\llama-server.err.log. Running without it." }
+        }
+    }
+    if ($modelUp) {
+        if (-not (Test-Port 11500)) {
+            $aiProcs += Start-Process $Py -PassThru -WindowStyle Hidden -WorkingDirectory $PSScriptRoot `
+                -ArgumentList @("-u", "`"$(Join-Path $PSScriptRoot 'model_service\serve.py')`"") `
+                -RedirectStandardOutput (Join-Path $Logs "model-service.log") -RedirectStandardError (Join-Path $Logs "model-service.err.log")
+            for ($i = 0; $i -lt 30 -and -not (Test-Port 11500); $i++) { Start-Sleep 1 }
+        }
+        if (Test-Port 11500) {
+            $env:DISTILL_URL = "http://127.0.0.1:11500/analyze"
+            # Warm-up: the first answer after loading is the slow one; take it now, not on a real report.
+            try { Invoke-RestMethod $env:DISTILL_URL -Method Post -ContentType "application/json" -TimeoutSec 120 -Body '{"id":"warmup","text":"test message, all fine"}' | Out-Null } catch {}
+            Say "AI: model ready. Reports are read by the LifeLine model; briefings are written by Gemma."
+        } else {
+            Say "AI: the model service did not start; see backend\data\model-service.err.log. Reports use the keyword guess."
+        }
+    }
+}
+
+# ---------------------------------------------------------------- 6. open the dashboard once it answers
 if (-not $NoBrowser) {
     Start-Job -ArgumentList $Url -ScriptBlock {
         param($url)
@@ -100,11 +170,13 @@ if (-not $NoBrowser) {
     } | Out-Null
 }
 
-# ---------------------------------------------------------------- 6. the backend (Ctrl+C to stop)
+# ---------------------------------------------------------------- 7. the backend (Ctrl+C to stop)
 Say "Starting the backend. Press Ctrl+C to stop."
 try {
     & $Py -u (Join-Path $Backend "server.py")
 } finally {
     if ($usbJob) { Stop-Job $usbJob -ErrorAction SilentlyContinue; Remove-Job $usbJob -Force -ErrorAction SilentlyContinue }
+    # Only what this script started: a model that was already running stays up.
+    foreach ($p in $aiProcs) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
     Get-Job | Where-Object { $_.State -ne "Running" } | Remove-Job -Force -ErrorAction SilentlyContinue
 }
