@@ -16,6 +16,7 @@ import os
 import re
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -97,6 +98,20 @@ def safety_floor(text: str, report: dict) -> dict:
     return report
 
 
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def model_endpoint(base: str) -> str:
+    """The chat URL of the LOCAL llama-server. The model runs on this laptop, so only http(s) to
+    this laptop is accepted: a changed setting can never make this send report text elsewhere (SSRF)."""
+    u = urllib.parse.urlsplit(base.strip())
+    if u.scheme not in ("http", "https") or u.hostname not in LOCAL_HOSTS or u.username or u.password:
+        raise ValueError(f"LLAMA_URL must point at this laptop (http://127.0.0.1:<port>/v1), got {base!r}")
+    port = f":{u.port}" if u.port else ""
+    host = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+    return f"{u.scheme}://{host}{port}{u.path.rstrip('/')}/chat/completions"
+
+
 def ask_model(text: str, url: str = None, lora_scale: float | None = None, timeout: float = 60):
     """Returns (parsed JSON or None, raw text). lora_scale=0 asks llama-server for the BASE model."""
     body = {"model": "lifeline",
@@ -106,7 +121,7 @@ def ask_model(text: str, url: str = None, lora_scale: float | None = None, timeo
             "chat_template_kwargs": {"enable_thinking": False}}
     if lora_scale is not None:
         body["lora"] = [{"id": 0, "scale": lora_scale}]
-    req = urllib.request.Request(f"{(url or LLAMA_URL).rstrip('/')}/chat/completions",
+    req = urllib.request.Request(model_endpoint(url or LLAMA_URL),
                                  json.dumps(body).encode(), {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         raw = json.load(r)["choices"][0]["message"].get("content") or ""

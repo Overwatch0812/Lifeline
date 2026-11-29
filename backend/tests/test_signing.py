@@ -42,7 +42,22 @@ def test_public_key_endpoint_matches_the_signer(client):
 def test_keys_are_not_the_real_ones():
     # conftest sets a fixed TEST key and a temp key folder: tests never touch backend/.env or keys
     assert "lifeline-test-keys-" in str(signing.KEY_DIR)
-    assert signing.public_key_b64() == "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg="   # app test's key
+    import base64
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from conftest import TEST_SIGNING_KEY
+    test_pub = Ed25519PrivateKey.from_private_bytes(base64.b64decode(TEST_SIGNING_KEY)).public_key()
+    assert signing.public_key_b64() == base64.b64encode(test_pub.public_bytes(Encoding.Raw, PublicFormat.Raw)).decode()
+
+
+def test_signed_text_matches_the_app_test():
+    """The exact bytes the laptop signs. WarningAuthTest.kt signs this same literal string, so laptop
+    and phone are proven to agree on the format (Ed25519 itself is standard on both sides)."""
+    import protocol
+    w = protocol.Warning("CP-7", "FIRE", "Leave building 4 now", "critical", 52.52, 13.405, 500,
+                         issued_at=1_800_000_000, ttl_s=3600)
+    assert w.signed_part() == ("W|CP-7|1800000000|1800003600|1800000000|52.52000,13.40500,500|"
+                               "FIRE|Leave building 4 now|critical")
 
 
 def _fresh(monkeypatch, tmp_path, key_value=None):

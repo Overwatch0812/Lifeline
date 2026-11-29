@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 import csv
 import json
 import os
+import re
 import statistics
 import sys
 import time
@@ -55,6 +56,8 @@ def load_csv(path):
 
 def gemini(message):
     key, model = os.environ.get("GEMINI_API_KEY", ""), os.environ.get("GEMINI_MODEL", "")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", model):   # it goes into the URL path: model names only
+        raise SystemExit(f"GEMINI_MODEL must be a model name like gemini-2.5-flash, got {model!r}")
     body = {"systemInstruction": {"parts": [{"text": lm.TRAINED_SYSTEM}]},
             "contents": [{"role": "user", "parts": [{"text": message}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0}}

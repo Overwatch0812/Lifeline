@@ -1,21 +1,46 @@
 package org.lifeline.app
 
+import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
+import org.bouncycastle.crypto.signers.Ed25519Signer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.security.MessageDigest
+import java.util.Base64
 
 /**
- * The phone's warning check against a line SIGNED BY THE BACKEND'S PYTHON CODE (backend/signing.py,
- * protocol.Warning.signed_part) with a fixed test key, so these tests prove laptop and phone agree
- * on the exact bytes that are signed. Test key only: the real key never appears in the repo.
+ * The phone's warning check. No key material is stored in this file: the test key is DERIVED at run
+ * time from a public label (sha256), exactly as backend/tests/conftest.py derives its test key.
+ *
+ * Laptop and phone agree on the signed bytes: SIGNED_TEXT below is the same literal string that
+ * backend/tests/test_signing.py::test_signed_text_matches_the_app_test checks the Python code produces.
+ * The real key never appears in the repo.
  */
 class WarningAuthTest {
 
-    private val testKey = "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg="
-    private val signed = "W|CP-7|5|1800000000|1800003600|1800000000|52.52000,13.40500,500|FIRE|" +
-        "Leave building 4 now|critical|" +
-        "AMH2yTCRKP3lqltY5OP-TTsQ4tGmFngaIvN_UI-CGvgZ6shmLi5EolMtNTlvn1W5u3Kbei-I7plQY8rz3sk6CQ"
+    private companion object {
+        const val SIGNED_TEXT =
+            "W|CP-7|1800000000|1800003600|1800000000|52.52000,13.40500,500|FIRE|Leave building 4 now|critical"
+
+        fun seed(label: String): ByteArray = MessageDigest.getInstance("SHA-256").digest(label.toByteArray())
+
+        fun publicKeyB64(label: String): String =
+            Base64.getEncoder().encodeToString(Ed25519PrivateKeyParameters(seed(label), 0).generatePublicKey().encoded)
+
+        fun sign(label: String, text: String): String {
+            val signer = Ed25519Signer().apply { init(true, Ed25519PrivateKeyParameters(seed(label), 0)) }
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            signer.update(bytes, 0, bytes.size)
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(signer.generateSignature())
+        }
+
+        const val LABEL = "lifeline-test-signing-key"
+    }
+
+    private val testKey = publicKeyB64(LABEL)
+    /** The mesh line: hops (5) goes after the id, the signature last. */
+    private val signed = SIGNED_TEXT.replaceFirst("W|CP-7|", "W|CP-7|5|") + "|" + sign(LABEL, SIGNED_TEXT)
     private val issued = 1_800_000_000L
     private val expires = issued + 3600
 
@@ -48,9 +73,13 @@ class WarningAuthTest {
     }
 
     @Test fun anotherKeyIsRejected() {
-        val otherKey = "X/kwTm1imRPA0DUhQzvQDeiSo37S0bwuogDquv1rBuN="   // valid shape, different key
-        val r = check(signed, key = otherKey)
-        assert(r == WarningAuth.Result.BAD_SIGNATURE || r == WarningAuth.Result.NO_KEY) { r }
+        val otherKey = publicKeyB64("some-other-key")   // valid key, not the one that signed
+        assertEquals(WarningAuth.Result.BAD_SIGNATURE, check(signed, key = otherKey))
+    }
+
+    @Test fun signatureFromAnotherKeyIsRejected() {
+        val forged = SIGNED_TEXT.replaceFirst("W|CP-7|", "W|CP-7|5|") + "|" + sign("attacker", SIGNED_TEXT)
+        assertEquals(WarningAuth.Result.BAD_SIGNATURE, check(forged))
     }
 
     @Test fun missingKeyRejectsEverything() {

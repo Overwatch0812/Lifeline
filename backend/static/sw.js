@@ -14,14 +14,32 @@ const REFRESH_AFTER_MS = 14 * 24 * 3600 * 1000;
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 
+// Only exact tile addresses are handled: https://tile.openstreetmap.org/<z>/<x>/<y>.png with numbers
+// in range. The address fetched is REBUILT from those numbers on the fixed host, so nothing a page
+// puts in a URL can make this worker request any other address (no SSRF).
+const TILE_PATH = /^\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})\.png$/;
+
+function tileUrl(raw) {
+  let u;
+  try { u = new URL(raw); } catch { return null; }
+  if (u.protocol !== "https:" || u.hostname !== TILE_HOST || u.port || u.search || u.username) return null;
+  const m = TILE_PATH.exec(u.pathname);
+  if (!m) return null;
+  const [z, x, y] = m.slice(1).map(Number);
+  if (z > 19 || x >= 2 ** z || y >= 2 ** z) return null;
+  return `https://${TILE_HOST}/${z}/${x}/${y}.png`;
+}
+
 self.addEventListener("fetch", (event) => {
-  const url = new URL(event.request.url);
-  if (url.hostname !== TILE_HOST || event.request.method !== "GET") return;   // everything else: untouched
-  event.respondWith(tile(event.request));
+  if (event.request.method !== "GET") return;
+  const url = tileUrl(event.request.url);
+  if (!url) return;                                   // not a map tile: the browser handles it as usual
+  event.respondWith(tile(url));
 });
 
-async function tile(request) {
+async function tile(url) {
   const cache = await caches.open(CACHE);
+  const request = new Request(url, { mode: "cors", credentials: "omit" });
   const kept = await cache.match(request);
   const keptAt = kept ? Number(kept.headers.get("x-kept-at") || 0) : 0;
   if (kept && Date.now() - keptAt < REFRESH_AFTER_MS) return kept;
