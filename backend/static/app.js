@@ -93,6 +93,8 @@ function renderSide(s) {
     s.gateway.last_poll ? `Last contact ${ago(s.gateway.last_poll, s.now)}` : "No contact yet");
   const aiOn = !s.ai.startsWith("not");
   dot("ai", aiOn ? "ok" : "warn", aiOn ? "AI model connected" : "AI not connected", s.ai);
+  // Rescue SMS (Vonage): green when key, secret and rescue number are set. The tooltip says what is
+  // missing; whether each SMS really went out is in the report's Trace (sms_sent / sms_failed).
   const smsOn = !s.sms.startsWith("not");
   dot("sms", smsOn ? "ok" : "warn", smsOn ? "Rescue SMS on" : "Rescue SMS off", s.sms);
   $("clock").textContent = time(s.now);

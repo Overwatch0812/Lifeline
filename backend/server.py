@@ -48,7 +48,7 @@ import db
 import history
 import protocol
 import signing
-import sms
+import sms          # rescue-team SMS through Vonage (sms.py)
 
 HERE = Path(__file__).parent
 RECORDINGS = HERE / "recordings"           # Gradium announcement recordings (.mp3/.wav/.ogg)
@@ -293,7 +293,9 @@ def _store_rating(r: protocol.Report, res: dict) -> None:
     db.x("UPDATE incidents SET urgency=?, urgency_src=?, ai_category=?, ai_summary=?, ai_raw=?, updated_at=? "
          "WHERE id=?",
          (res["urgency"], res["source"], res["category"], res["summary"], res["raw"], db.now(), r.id))
-    sms.notify(r.id, r.text, r.lat, r.lon, res)   # rescue team's phone (queued, never blocks)
+    # Vonage: send the report to the rescue team's phone now that it has its urgency and AI reading.
+    # Runs once per report (duplicates never reach this point) and only queues the SMS: never blocks.
+    sms.notify(r.id, r.text, r.lat, r.lon, res)
 
 
 @app.get("/gateway/outbox")
@@ -330,7 +332,7 @@ def state():
         "gateway": {"online": last_poll is not None and now - last_poll <= GATEWAY_ONLINE_S,
                     "last_poll": last_poll},
         "ai": ai.status(),
-        "sms": sms.status(),
+        "sms": sms.status(),          # Vonage SMS on/off: the dashboard's "Rescue SMS" dot
         "phones": phones,
         "phones_active": sum(1 for p in phones if now - p["last_seen"] <= 180),
         "incidents": incidents,
@@ -456,7 +458,12 @@ def clear_data(body: ClearData):
 
 @app.post("/api/sms/test")
 def sms_test():
-    """Send a test SMS to the rescue team's number(s) to check the Vonage setup."""
+    """Send a test SMS to the rescue team's number(s) to check the Vonage setup.
+
+    PowerShell:  Invoke-RestMethod -Method Post http://127.0.0.1:8000/api/sms/test
+    The answer only says it was queued; /api/trace/sms-test shows whether Vonage sent it.
+    503 = SMS is not configured (key, secret or rescue number missing in backend/.env).
+    """
     try:
         return {"ok": True, "detail": sms.send_test()}
     except RuntimeError as e:
