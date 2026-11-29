@@ -38,3 +38,6 @@ skills-lock.json
 
 # npm (only used for the start shortcuts)
 node_modules/
+
+# Warning signing keys: the private key is SECRET (see backend/signing.py)
+backend/keys/

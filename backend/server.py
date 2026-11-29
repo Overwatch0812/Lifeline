@@ -39,6 +39,7 @@ import ai
 import db
 import history
 import protocol
+import signing
 
 HERE = Path(__file__).parent
 RECORDINGS = HERE / "recordings"           # Gradium announcement recordings (.mp3/.wav/.ogg)
@@ -195,7 +196,8 @@ class NewWarning(BaseModel):
 def create_warning(body: NewWarning):
     w = protocol.Warning(id=db.next_warning_id(), hazard=body.hazard, action=body.action,
                          severity=body.severity, lat=body.lat, lon=body.lon, radius_m=body.radius_m)
-    # TODO step 4: w.signature = sign(w.signed_part()) with the laptop's Ed25519 private key.
+    # Phones drop any warning whose Ed25519 signature does not match the key built into the app.
+    w.signature = signing.sign(w.signed_part())
     line = w.line()
     db.x("INSERT INTO warnings (id, hazard, action, severity, lat, lon, radius_m, line, created_at, expires_at) "
          "VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -244,6 +246,12 @@ def clear_data(body: ClearData):
     return {"ok": True, "cleared": counts, "archived_log": archived}
 
 
+@app.get("/api/public-key")
+def public_key():
+    """The key the phones check warnings with. The app shows the same fingerprint if it matches."""
+    return {"public_key": signing.public_key_b64(), "fingerprint": signing.fingerprint()}
+
+
 @app.get("/api/recordings")
 def recordings():
     RECORDINGS.mkdir(exist_ok=True)
@@ -279,6 +287,7 @@ def index():
 if __name__ == "__main__":
     import uvicorn
     print(f"Gateway token: {'required' if GATEWAY_TOKEN else 'NOT checked (set LIFELINE_GATEWAY_TOKEN in backend/.env)'}")
+    print(f"Warning signing key: {signing.fingerprint()} (the app screen must show the same)")
     print(f"AI: {ai.status()}")
     print("Dashboard: http://127.0.0.1:8000")
     uvicorn.run(app, host="127.0.0.1", port=8000, log_level="warning")

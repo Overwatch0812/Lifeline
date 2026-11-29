@@ -99,8 +99,8 @@ class MeshService : Service(), MeshManager.Listener {
 
         mesh = MeshManager(this, prefs.deviceId, log, neverConnectTo = { prefs.neverConnectTo })
         mesh.listener = this
-        // TODO: when WarningLogic.kt is in the project, block fake warnings from spreading:
-        // mesh.shouldRelay = { m -> m.type != 'W' || WarningLogic.verify(m.raw) }
+        // Only warnings signed by the command post are shown, notified and passed on.
+        mesh.accept = { m -> m.type != 'W' || checkWarning(m) }
 
         gateway = GatewayClient(token = { prefs.gatewayToken })
         synchronized(pending) { pendingCount.value = pending.count { !it.startsWith("H|") } }   // saved from last run
@@ -184,6 +184,23 @@ class MeshService : Service(), MeshManager.Listener {
             queueForLaptop(msg)
             bg.execute { flushToLaptop() }
         }
+    }
+
+    // ------------------------------------------------------------------ warning signatures
+
+    private val blocked = HashSet<String>()   // ids already reported as blocked (main thread only)
+
+    /** Runs on the main thread (MeshManager). False = drop the warning everywhere. */
+    private fun checkWarning(m: MeshMsg): Boolean {
+        val result = WarningAuth.check(m, BuildConfig.WARNING_PUBLIC_KEY, Protocol.nowSec())
+        if (result == WarningAuth.Result.OK) return true
+        log.write("warning_rejected", m.id, m.hops, detail = result.name)
+        // The same fake arrives from every neighbour: tell the user once per id.
+        if (blocked.add("${m.id}|${result.name}")) {
+            val line = "✗ Blocked warning ${m.id}: ${result.reason}"
+            messages.value = (listOf(UiMessage(line)) + messages.value).take(100)
+        }
+        return false
     }
 
     // ------------------------------------------------------------------ gateway queue

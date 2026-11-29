@@ -212,7 +212,11 @@ private fun MeshScreen(prefs: Prefs, onConnect: () -> Unit) {
 
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Phone ${prefs.deviceId}", style = MaterialTheme.typography.headlineSmall)
-        Text("build ${BuildConfig.BUILD_TIME}", style = MaterialTheme.typography.labelSmall)
+        Text(
+            "build ${BuildConfig.BUILD_TIME} · warning key " +
+                (WarningAuth.fingerprint(BuildConfig.WARNING_PUBLIC_KEY) ?: "MISSING (warnings are rejected)"),
+            style = MaterialTheme.typography.labelSmall
+        )
         Text("connected phones: ${peers.size}  ${peers.joinToString()}")
         Text(status, style = MaterialTheme.typography.bodySmall)
         if (peers.isEmpty()) {

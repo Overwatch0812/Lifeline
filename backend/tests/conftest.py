@@ -15,6 +15,9 @@ TOKEN = "test-token-123"
 os.environ["LIFELINE_DATA_DIR"] = tempfile.mkdtemp(prefix="lifeline-test-")
 os.environ["LIFELINE_GATEWAY_TOKEN"] = TOKEN
 os.environ["DISTILL_URL"] = ""
+os.environ["LIFELINE_KEY_DIR"] = tempfile.mkdtemp(prefix="lifeline-test-keys-")   # never the real key
+TEST_SIGNING_KEY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="   # seed 0..31, same as the app test
+os.environ["LIFELINE_SIGNING_KEY"] = TEST_SIGNING_KEY
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient  # noqa: E402
