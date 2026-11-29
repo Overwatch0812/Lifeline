@@ -1,7 +1,7 @@
 // LifeLine command-post dashboard. Plain JS, no libraries (the laptop has no internet).
 // Field text is ALWAYS inserted with textContent (via el()), never innerHTML.
 
-const LEVEL = ["No urgency", "Low", "High", "Critical"];
+const LEVEL = ["Low", "Medium", "High", "Critical"];   // the model's scale (LOW..CRITICAL = 0..3)
 const COLOUR = ["#8a979d", "#2f6fb0", "#b25e00", "#c42b1c"];
 const $ = (id) => document.getElementById(id);
 
@@ -393,7 +393,7 @@ function drawMap(svgId, s, filter) {
     c.addEventListener("click", () => showTrace(p.id));
     svg.append(c);
     // a small label above each point, like the values on a chart: phone and urgency
-    const label = `${p.phone} · ${["None", "Low", "High", "Critical"][u]}`, w = label.length * 7.4 + 14;
+    const label = `${p.phone} · ${LEVEL[u]}`, w = label.length * 7.4 + 14;
     const lx = Math.min(Math.max(x - w / 2, 4), W - w - 4), ly = Math.max(y - 40, 4);
     svg.append(svgEl("rect", { class: "map__label-bg", x: lx, y: ly, width: w, height: 22, rx: 6 }),
       Object.assign(svgEl("text", { class: "map__label", x: lx + w / 2, y: ly + 15, "text-anchor": "middle" }), { textContent: label }));
@@ -403,14 +403,37 @@ window.addEventListener("resize", () => last && render(last));
 
 // ---------------------------------------------------------------- briefing + recordings
 
+// Gemma's words are shown as they are written (streamed), so reading starts after a few seconds.
 $("briefing-btn").addEventListener("click", async () => {
-  $("briefing-text").textContent = "Writing";
+  const btn = $("briefing-btn"), out = $("briefing-text"), src = $("briefing-src");
+  btn.disabled = true;
+  btn.textContent = "Writing…";
+  out.textContent = "";
+  src.textContent = "Reading the reports (the first words take a few seconds on this laptop)…";
+  const t0 = performance.now();
   try {
-    const b = await api("/api/briefing");
-    $("briefing-src").textContent = `Written by ${b.source}.`;
-    $("briefing-text").textContent = b.text;
+    const r = await fetch("/api/briefing/stream");
+    if (!r.ok || !r.body) throw new Error(`${r.status} ${await r.text()}`);
+    const source = r.headers.get("X-Briefing-Source") || "unknown";
+    const cachedHit = r.headers.get("X-Briefing-Cached") === "1";
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let first = true;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (first) { src.textContent = `Written by ${source}. Writing…`; first = false; }
+      out.textContent += dec.decode(value, { stream: true });
+    }
+    const secs = ((performance.now() - t0) / 1000).toFixed(0);
+    src.textContent = cachedHit
+      ? `Written by ${source}. Nothing changed since the last briefing.`
+      : `Written by ${source} in ${secs} s.`;
   } catch (err) {
-    $("briefing-text").textContent = `No briefing: ${err.message}`;
+    out.textContent = `No briefing: ${err.message}`;
+    src.textContent = "";
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Write briefing";
   }
 });
 
@@ -440,6 +463,27 @@ async function showTrace(id) {
 }
 
 $("hide-resolved").addEventListener("change", () => last && renderTriage(last));
+
+// ---------------------------------------------------------------- clear test data
+
+$("clear-data").addEventListener("click", async () => {
+  const btn = $("clear-data");
+  const n = last ? `${last.incidents.length} report(s) and ${last.warnings.length} warning(s)` : "all reports and warnings";
+  if (!confirm(`Delete ${n} and their confirmations?\n\n` +
+               "Connected phones stay. The event log is archived, not deleted.")) return;
+  btn.disabled = true;
+  try {
+    const r = await api("/api/clear-data", { method: "POST", body: JSON.stringify({ confirm: "CLEAR" }) });
+    localStorage.removeItem(SAMPLE_KEY);   // the trend lines start fresh too
+    btn.textContent = `Cleared ${r.cleared.incidents} report(s)`;
+    await refresh();
+  } catch (e) {
+    btn.textContent = "Could not clear";
+    console.error(e);
+  } finally {
+    setTimeout(() => { btn.textContent = "Clear test data"; btn.disabled = false; }, 2500);
+  }
+});
 showView();
 refresh();
 loadRecordings().catch(() => {});

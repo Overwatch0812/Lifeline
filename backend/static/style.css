@@ -224,6 +224,8 @@ main { max-width: var(--max); margin-inline: auto; padding: var(--s-6); outline:
   transition: transform var(--m-out) var(--ease), background-color var(--m-out) var(--ease), border-color var(--m-out) var(--ease); }
 .btn--primary { background: var(--p-action); color: var(--p-action-ink); }
 .btn--secondary { background: var(--card); color: var(--p-ink); border-color: var(--line-strong); }
+.btn--danger { color: var(--st-critical); }
+.btn[disabled] { opacity: .6; cursor: progress; transform: none; }
 .link { background: none; border: 0; padding: 0; color: var(--p-action); font: 500 15px var(--font-text);
   cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--p-action) 35%, transparent);
   text-underline-offset: 3px; min-height: 44px; transition: text-decoration-color var(--m-out) var(--ease); }
@@ -233,6 +235,7 @@ main { max-width: var(--max); margin-inline: auto; padding: var(--s-6); outline:
   .btn:hover { transform: translateY(-1px); }
   .btn--primary:hover { background: color-mix(in srgb, var(--p-action) 86%, var(--p-ink)); }
   .btn--secondary:hover { border-color: var(--p-ink); }
+  .btn--danger:hover { border-color: var(--st-critical); background: color-mix(in srgb, var(--st-critical) 6%, var(--card)); }
   .seg button:not([aria-pressed="true"]):hover, .tabs button:not([aria-pressed="true"]):hover { background: color-mix(in srgb, var(--p-ink) 8%, transparent); }
   .navbar__links a:not([aria-current="page"]):hover { background: var(--p-surface); color: var(--p-ink); }
   .link:hover { text-decoration-color: var(--p-action); }

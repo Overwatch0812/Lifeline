@@ -61,11 +61,13 @@ class MeshManager(
     var listener: Listener? = null
 
     /**
-     * Return false to stop a message from being FORWARDED (it is still handled locally).
-     * Plug WarningLogic in here, e.g.:  shouldRelay = { m -> m.type != 'W' || WarningLogic.verify(m.raw) }
-     * so a fake warning with a bad signature does not spread through the mesh.
+     * Return false to DROP a message completely: not shown, not marked as seen, not forwarded.
+     * MeshService plugs the warning signature check in here (WarningAuth).
+     *
+     * It runs BEFORE the seen-set on purpose: otherwise a fake "CP-5" that arrives first would be
+     * remembered as seen, and the real CP-5 from the command post would then be dropped as a repeat.
      */
-    var shouldRelay: (MeshMsg) -> Boolean = { true }
+    var accept: (MeshMsg) -> Boolean = { true }
 
     private val client: ConnectionsClient = Nearby.getConnectionsClient(context.applicationContext)
     private val main = Handler(Looper.getMainLooper())
@@ -414,6 +416,7 @@ class MeshManager(
     private fun sendNow(raw: String) {
         val msg = Protocol.parse(raw)
         if (msg == null) { log.write("bad_format_local", detail = raw.take(80)); return }
+        if (!accept(msg)) return                        // e.g. a warning with a bad signature
         if (!markSeen(msg)) return                      // already sent / already received
         log.write("send", msg.id, msg.hops, detail = "to ${connected.size}")
         listener?.onMessage(msg, null)                  // this phone handles its own message too
@@ -429,6 +432,12 @@ class MeshManager(
             log.write("bad_format", from = fromName, detail = raw.take(80))
             return
         }
+        // Before markSeen: a rejected fake must not block the real message with the same id.
+        if (seen.containsKey("${msg.type}|${msg.id}")) {
+            log.write("duplicate", msg.id, msg.hops, fromName)
+            return
+        }
+        if (!accept(msg)) return
         if (!markSeen(msg)) {
             log.write("duplicate", msg.id, msg.hops, fromName)
             return
@@ -441,7 +450,6 @@ class MeshManager(
     /** Forward once to every neighbour except the one we got it from. */
     private fun forward(msg: MeshMsg, exceptEndpoint: String?) {
         if (msg.hops <= 0) return
-        if (!shouldRelay(msg)) { log.write("relay_blocked", msg.id, msg.hops); return }
         val out = msg.withHops(msg.hops - 1)
         if (msg.type != 'H') remember(out)
         val targets = connected.keys.filter { it != exceptEndpoint }

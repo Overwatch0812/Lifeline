@@ -1,0 +1,9 @@
+{
+  "name": "lifeline",
+  "private": true,
+  "description": "LifeLine command post shortcuts (the backend itself is Python; see start.ps1)",
+  "scripts": {
+    "dev": "powershell -NoProfile -ExecutionPolicy Bypass -File start.ps1",
+    "test": "powershell -NoProfile -ExecutionPolicy Bypass -File start.ps1 -Test"
+  }
+}

@@ -44,6 +44,8 @@ class MeshService : Service(), MeshManager.Listener {
         val logLines = MutableStateFlow<List<String>>(emptyList())
         val status = MutableStateFlow("starting…")
         val gatewayStatus = MutableStateFlow("")
+        /** Reports and confirmations the gateway holds because the laptop has not taken them yet. */
+        val pendingCount = MutableStateFlow(0)
         /** Reports (M) and warnings (W), newest first. */
         val messages = MutableStateFlow<List<UiMessage>>(emptyList())
         /** Warning ids this phone already confirmed with "I heard it". */
@@ -97,10 +99,11 @@ class MeshService : Service(), MeshManager.Listener {
 
         mesh = MeshManager(this, prefs.deviceId, log, neverConnectTo = { prefs.neverConnectTo })
         mesh.listener = this
-        // TODO: when WarningLogic.kt is in the project, block fake warnings from spreading:
-        // mesh.shouldRelay = { m -> m.type != 'W' || WarningLogic.verify(m.raw) }
+        // Only warnings signed by the command post are shown, notified and passed on.
+        mesh.accept = { m -> m.type != 'W' || checkWarning(m) }
 
         gateway = GatewayClient(token = { prefs.gatewayToken })
+        synchronized(pending) { pendingCount.value = pending.count { !it.startsWith("H|") } }   // saved from last run
 
         // Keep the CPU awake with the screen off, otherwise Doze stops the mesh on battery
         // (it works while plugged into a laptop because Doze never runs while charging).
@@ -183,6 +186,23 @@ class MeshService : Service(), MeshManager.Listener {
         }
     }
 
+    // ------------------------------------------------------------------ warning signatures
+
+    private val blocked = HashSet<String>()   // ids already reported as blocked (main thread only)
+
+    /** Runs on the main thread (MeshManager). False = drop the warning everywhere. */
+    private fun checkWarning(m: MeshMsg): Boolean {
+        val result = WarningAuth.check(m, BuildConfig.WARNING_PUBLIC_KEY, Protocol.nowSec())
+        if (result == WarningAuth.Result.OK) return true
+        log.write("warning_rejected", m.id, m.hops, detail = result.name)
+        // The same fake arrives from every neighbour: tell the user once per id.
+        if (blocked.add("${m.id}|${result.name}")) {
+            val line = "✗ Blocked warning ${m.id}: ${result.reason}"
+            messages.value = (listOf(UiMessage(line)) + messages.value).take(100)
+        }
+        return false
+    }
+
     // ------------------------------------------------------------------ gateway queue
 
     private val pendingFile by lazy { java.io.File(filesDir, "gateway_pending.txt") }
@@ -204,8 +224,22 @@ class MeshService : Service(), MeshManager.Listener {
         }
     }
 
+    /** Call with the pending lock held, after every change to the list. */
     private fun savePending() {
         runCatching { pendingFile.writeText(pending.joinToString("\n")) }
+        // Reports and "I heard it" only: heartbeats are housekeeping, counting them would confuse.
+        pendingCount.value = pending.count { !it.startsWith("H|") }
+    }
+
+    /** "Discard waiting messages" button: drop everything the laptop has not taken yet. */
+    fun discardPending() {
+        val n = synchronized(pending) {
+            val n = pending.size
+            pending.clear()
+            savePending()
+            n
+        }
+        log.write("gateway_discarded", detail = "$n messages")
     }
 
     /** Send waiting messages to the laptop in order; stop at the first one it can't take. Runs on bg. */

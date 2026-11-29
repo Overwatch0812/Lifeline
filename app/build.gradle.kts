@@ -25,6 +25,16 @@ android {
         // Shown on screen ("build 28 Nov 18:40") so you can see both phones run the same APK.
         val buildTime = SimpleDateFormat("dd MMM HH:mm", Locale.US).format(Date())
         buildConfigField("String", "BUILD_TIME", "\"$buildTime\"")
+
+        // Public key the app checks warnings with (WarningAuth.kt). The laptop creates it on its
+        // first start (backend/keys, not in git). Without it the app rejects every warning.
+        val keyFile = rootProject.file("backend/keys/warning_public.key")
+        val warningKey = if (keyFile.exists()) keyFile.readText().trim() else ""
+        if (warningKey.isEmpty()) {
+            logger.warn("LifeLine: backend/keys/warning_public.key not found - this build will REJECT all " +
+                "warnings. Run start.ps1 (or python backend/signing.py) once, then build again.")
+        }
+        buildConfigField("String", "WARNING_PUBLIC_KEY", "\"$warningKey\"")
     }
 
     buildTypes {
@@ -56,6 +66,8 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation("com.google.android.gms:play-services-nearby:19.3.0")
+    // Ed25519 warning signatures (Android has it built in only from Android 13; we support 10+).
+    implementation("org.bouncycastle:bcprov-jdk18on:1.80")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
