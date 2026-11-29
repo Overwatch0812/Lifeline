@@ -42,11 +42,4 @@ class Prefs(context: Context) {
         get() = p.getString("neverConnectTo", "") ?: ""
         set(v) = p.edit().putString("neverConnectTo", v.trim().uppercase()).apply()
 
-    var demoLat: Double
-        get() = p.getString("demoLat", "52.52000")!!.toDoubleOrNull() ?: 52.52
-        set(v) = p.edit().putString("demoLat", v.toString()).apply()
-
-    var demoLon: Double
-        get() = p.getString("demoLon", "13.40500")!!.toDoubleOrNull() ?: 13.405
-        set(v) = p.edit().putString("demoLon", v.toString()).apply()
 }

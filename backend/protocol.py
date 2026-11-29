@@ -4,7 +4,10 @@ Mesh message format — must match app/src/main/java/org/lifeline/app/Protocol.k
   M|id|hops|time|lat,lon|text                                      report
   W|id|hops|issued|expires|speakAt|lat,lon,radius|hazard|action|severity|signature
   A|id|hops|warningId|deviceId|time                                "I heard it"
-  H|id|hops|deviceId|time|battery|peers                            heartbeat
+  H|id|hops|deviceId|time|battery|peers|lat,lon,accuracy          heartbeat (position: the phone's GPS)
+
+A report or heartbeat with no GPS fix yet has an EMPTY lat,lon field. The position on H is optional
+(older app versions send 4 fields), so the dashboard can show where every phone is right now.
 
 Times are epoch SECONDS. Ids are "<phoneId>-<counter>" (phones) or "CP-<n>" (this laptop).
 """
@@ -69,15 +72,24 @@ class Report:
     text: str
 
 
+def lat_lon(field: str) -> tuple[float, float, int | None] | None:
+    """ "52.52000,13.40500[,12]" -> (lat, lon, accuracy_m); empty, malformed or impossible -> None."""
+    try:
+        parts = field.split(",")
+        lat, lon = float(parts[0]), float(parts[1])
+        acc = int(float(parts[2])) if len(parts) > 2 and parts[2] else None
+    except (ValueError, IndexError):
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or lat != lat or lon != lon:
+        return None
+    return lat, lon, acc
+
+
 def as_report(m: MeshLine) -> Report:
     t, latlon = m.fields[0], m.fields[1]
     text = "|".join(m.fields[2:])        # phones replace '|' in text, but be tolerant
-    lat = lon = None
-    try:
-        a, b = latlon.split(",")
-        lat, lon = float(a), float(b)
-    except ValueError:
-        pass
+    pos = lat_lon(latlon)
+    lat, lon = (pos[0], pos[1]) if pos else (None, None)
     return Report(m.id, m.origin_phone, m.hops, int(t) if t.isdigit() else int(time.time()), lat, lon, text)
 
 

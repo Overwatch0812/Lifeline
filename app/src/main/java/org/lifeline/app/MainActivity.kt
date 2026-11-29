@@ -118,6 +118,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         checkRadios()
         MeshService.instance?.mesh?.restartIfIdle()
+        MeshService.instance?.refreshLocation()   // location may have been switched on meanwhile
     }
 
     /**
@@ -208,8 +209,8 @@ private fun MeshScreen(prefs: Prefs, onConnect: () -> Unit) {
     var token by remember { mutableStateOf(prefs.gatewayToken) }
     var address by remember { mutableStateOf(prefs.laptopAddress) }
     var never by remember { mutableStateOf(prefs.neverConnectTo) }
-    var lat by remember { mutableStateOf(prefs.demoLat.toString()) }
-    var lon by remember { mutableStateOf(prefs.demoLon.toString()) }
+    val fix by LocationTracker.fix.collectAsState()
+    val locState by LocationTracker.state.collectAsState()
 
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Phone ${prefs.deviceId}", style = MaterialTheme.typography.headlineSmall)
@@ -219,6 +220,18 @@ private fun MeshScreen(prefs: Prefs, onConnect: () -> Unit) {
             style = MaterialTheme.typography.labelSmall
         )
         Text("connected phones: ${peers.size}  ${peers.joinToString()}")
+        // The real position that goes into every report and onto the command-post map.
+        Text(
+            when (locState) {
+                LocationTracker.State.NO_PERMISSION -> "📍 Location permission needed (reports go out without a position)"
+                LocationTracker.State.LOCATION_OFF -> "📍 Location is OFF: turn it on (reports go out without a position)"
+                else -> fix?.let { f ->
+                    String.format(java.util.Locale.US, "📍 %.5f, %.5f  ±%d m · %s", f.lat, f.lon, f.accuracyM,
+                        if (f.ageS() < 60) "now" else "${f.ageS() / 60} min ago")
+                } ?: "📍 Finding your position… (outdoors GPS takes up to a minute)"
+            },
+            style = MaterialTheme.typography.bodySmall
+        )
         Text(status, style = MaterialTheme.typography.bodySmall)
         if (peers.isEmpty()) {
             // Not connected to anybody: let the user force a fresh join right away.
@@ -281,16 +294,6 @@ private fun MeshScreen(prefs: Prefs, onConnect: () -> Unit) {
                 label = { Text("Laptop address") },
                 supportingText = { Text("USB cable: ${GatewayClient.USB_ADDRESS}. Wi-Fi: the address the laptop shows, e.g. 192.168.137.1:8000") },
                 singleLine = true, modifier = Modifier.fillMaxWidth()
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = lat, onValueChange = { lat = it; it.toDoubleOrNull()?.let { v -> prefs.demoLat = v } },
-                label = { Text("Demo lat") }, singleLine = true, modifier = Modifier.weight(1f)
-            )
-            OutlinedTextField(
-                value = lon, onValueChange = { lon = it; it.toDoubleOrNull()?.let { v -> prefs.demoLon = v } },
-                label = { Text("Demo lon") }, singleLine = true, modifier = Modifier.weight(1f)
             )
         }
         OutlinedTextField(

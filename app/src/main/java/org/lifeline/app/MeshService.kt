@@ -71,6 +71,8 @@ class MeshService : Service(), MeshManager.Listener {
     lateinit var mesh: MeshManager
         private set
     private lateinit var gateway: GatewayClient
+    private lateinit var location: LocationTracker
+    @Volatile private var lastHeartbeatMs = 0L
     private val bg: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -114,6 +116,12 @@ class MeshService : Service(), MeshManager.Listener {
         mesh.start()
         instance = this
 
+        // Real position for reports and the dashboard map. Moved far: tell the mesh now, not in 60 s.
+        location = LocationTracker(this) {
+            if (System.currentTimeMillis() - lastHeartbeatMs > 15_000) bg.execute { sendHeartbeat() }
+        }
+        location.start()
+
         // Bluetooth switched off/on on THIS phone: pause cleanly, rejoin automatically.
         ContextCompat.registerReceiver(
             this, btReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
@@ -128,12 +136,19 @@ class MeshService : Service(), MeshManager.Listener {
         bg.scheduleWithFixedDelay({ pollOutbox() }, 2, OUTBOX_POLL_S, TimeUnit.SECONDS)
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (::location.isInitialized) location.start()   // permission may have been granted since
+        return START_STICKY
+    }
+
+    /** The screen came back (maybe location was switched on, or permission granted). */
+    fun refreshLocation() = location.start()
 
     override fun onDestroy() {
         instance = null
         runCatching { unregisterReceiver(btReceiver) }
         bg.shutdownNow()
+        location.stop()
         mesh.stop()
         wakeLock?.let { if (it.isHeld) it.release() }
         super.onDestroy()
@@ -143,8 +158,9 @@ class MeshService : Service(), MeshManager.Listener {
 
     // ------------------------------------------------------------------ actions for the screen
 
-    fun sendReport(text: String, lat: Double = prefs.demoLat, lon: Double = prefs.demoLon) {
-        mesh.send(Protocol.report(prefs.nextMessageId(), lat, lon, text))
+    /** Sent with the phone's real position (empty if it has none yet; the text still goes out). */
+    fun sendReport(text: String) {
+        mesh.send(Protocol.report(prefs.nextMessageId(), LocationTracker.fix.value, text))
     }
 
     /** Call this when the person taps "I heard it". Once per warning. */
@@ -279,7 +295,9 @@ class MeshService : Service(), MeshManager.Listener {
     private fun sendHeartbeat() {
         val battery = (getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
             .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-        mesh.send(Protocol.heartbeat(prefs.nextMessageId(), prefs.deviceId, battery, peers.value.size))
+        lastHeartbeatMs = System.currentTimeMillis()
+        mesh.send(Protocol.heartbeat(prefs.nextMessageId(), prefs.deviceId, battery, peers.value.size,
+            LocationTracker.fix.value))
     }
 
     private fun pollOutbox() {

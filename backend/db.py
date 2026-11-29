@@ -71,6 +71,11 @@ def connect() -> sqlite3.Connection:
 
 _con = connect()
 _con.executescript(SCHEMA)
+# Added later: each phone's live position from its heartbeat (older databases get the columns here).
+for _col, _type in (("lat", "REAL"), ("lon", "REAL"), ("accuracy_m", "INTEGER"), ("located_at", "INTEGER")):
+    if _col not in {r[1] for r in _con.execute("PRAGMA table_info(phones)")}:
+        _con.execute(f"ALTER TABLE phones ADD COLUMN {_col} {_type}")
+_con.commit()
 
 
 def q(sql: str, args: tuple = ()) -> list[dict]:

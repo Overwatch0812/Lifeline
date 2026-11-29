@@ -126,21 +126,62 @@ main { max-width: var(--max); margin-inline: auto; padding: var(--s-6); outline:
   background-size: 48px 48px; border: 1px solid var(--line); }
 .map--hero { height: clamp(380px, 48vh, 520px); }
 .map--tall { height: calc(100vh - 300px); min-height: 420px; }
-.map svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.map circle[tabindex] { cursor: pointer; outline: none; }
-.map circle[tabindex]:focus-visible { stroke: var(--p-action); stroke-width: 4; }
-.map__label { font: 500 12px var(--font-mono); fill: var(--p-ink); pointer-events: none; }
-.map__label-bg { fill: var(--card); stroke: var(--line-strong); }
-.map__tip { position: absolute; z-index: 2; transform: translate(-50%, calc(-100% - 18px)); pointer-events: none;
-  background: var(--p-inv-bg); color: var(--p-inv-ink); border-radius: var(--r-sm); padding: var(--s-3) var(--s-4);
-  width: max-content; max-width: 300px; font-size: 14px; box-shadow: 0 10px 28px color-mix(in srgb, var(--p-ink) 28%, transparent); }
-.map__tip strong { display: block; font-weight: 600; margin-bottom: 2px; }
-.map__tip span { color: var(--p-inv-muted); font-size: 13px; }
-.map__empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--p-muted); }
+/* the street map (Leaflet). Its ground stays the grid, so without tiles (offline, area not kept yet)
+   the points still sit on something readable. */
+.map__canvas { position: absolute; inset: 0; }
+.map .leaflet-container { background: transparent; font: 400 14px/1.4 var(--font-text); }
+.map .leaflet-tile-pane { filter: saturate(.8) contrast(.96); }
+.map .leaflet-control-attribution { font-size: 11px; background: color-mix(in srgb, var(--card) 85%, transparent); }
+.map .leaflet-bar a { color: var(--p-ink); }
+.map__empty { position: absolute; inset: 0; z-index: 500; display: grid; place-items: center; padding: var(--s-5);
+  text-align: center; color: var(--p-muted); pointer-events: none; }
+.map__note { position: absolute; left: var(--s-3); bottom: var(--s-3); z-index: 500; margin: 0; pointer-events: none;
+  background: var(--card); border: 1px solid var(--line-strong); border-radius: var(--r-sm); padding: 4px 10px;
+  font-size: 13px; color: var(--p-muted); }
+.map__fit { font: 500 13px var(--font-text); color: var(--p-ink); background: var(--card); cursor: pointer;
+  border: 1px solid var(--line-strong); border-radius: var(--r-btn); padding: 6px 14px; box-shadow: var(--shadow);
+  transition: transform .15s ease, box-shadow .15s ease; }
+.map__fit:hover { transform: translateY(-1px); box-shadow: 0 6px 16px color-mix(in srgb, var(--p-ink) 18%, transparent); }
+.map__fit:active { transform: translateY(0) scale(.97); }
+
+/* hover effects: every point grows or lifts, comes to the front and shows its tooltip */
+.map path.pin { cursor: pointer; transition: stroke-width .15s ease, filter .15s ease; }
+.map path.pin:hover { filter: drop-shadow(0 3px 6px color-mix(in srgb, var(--p-ink) 45%, transparent)); }
+.map path.pin-halo { animation: halo 1.8s ease-in-out infinite; }
+@keyframes halo { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+.map path.warn-area { cursor: help; transition: fill-opacity .15s ease, stroke-width .15s ease; }
+.phone-icon { background: none; border: 0; }
+.phone-pin { position: absolute; left: -8px; top: calc(-8px + var(--off-y, 0px)); display: flex; align-items: center; gap: 6px; white-space: nowrap;
+  cursor: pointer; transition: transform .15s ease, filter .15s ease; transform-origin: 8px 8px; }
+.phone-pin__dot { width: 16px; height: 16px; flex: none; border-radius: 50%; background: #0d7480; border: 3px solid #ffffff;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--p-ink) 30%, transparent), 0 2px 6px color-mix(in srgb, var(--p-ink) 30%, transparent); }
+.phone-pin__label { font: 500 12px var(--font-mono); color: var(--p-ink); background: var(--card); border: 1px solid var(--line-strong);
+  border-radius: 6px; padding: 1px 7px; box-shadow: 0 1px 3px color-mix(in srgb, var(--p-ink) 15%, transparent); }
+.phone-pin[data-stale="1"] .phone-pin__dot { background: #8a979d; }
+.phone-pin[data-stale="1"] .phone-pin__label { color: var(--p-muted); }
+.leaflet-marker-icon:hover .phone-pin, .leaflet-marker-icon:focus-visible .phone-pin {
+  transform: translateY(-3px) scale(1.15); filter: drop-shadow(0 6px 10px color-mix(in srgb, var(--p-ink) 30%, transparent)); }
+.leaflet-marker-icon:focus-visible { outline: none; }
+.leaflet-marker-icon:focus-visible .phone-pin__dot { box-shadow: 0 0 0 3px var(--p-action); }
+.map-tip.leaflet-tooltip { background: var(--p-inv-bg); color: var(--p-inv-ink); border: 0; border-radius: var(--r-sm);
+  padding: var(--s-3) var(--s-4); width: max-content; max-width: 300px; white-space: normal; font-size: 14px;
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--p-ink) 28%, transparent); }
+.map-tip.leaflet-tooltip-top::before { border-top-color: var(--p-inv-bg); }
+.map-tip.leaflet-tooltip-bottom::before { border-bottom-color: var(--p-inv-bg); }
+.map-tip.leaflet-tooltip-left::before { border-left-color: var(--p-inv-bg); }
+.map-tip.leaflet-tooltip-right::before { border-right-color: var(--p-inv-bg); }
+.map-tip__body strong { display: block; font-weight: 600; margin-bottom: 2px; }
+.map-tip__meta { color: var(--p-inv-muted); font-size: 13px; }
+@media (prefers-reduced-motion: reduce) {
+  .map path.pin-halo { animation: none; }
+  .phone-pin, .map__fit, .map path.pin, .map path.warn-area { transition: none; }
+}
 .legend { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-4); margin-top: var(--s-3); font-size: 14px; font-weight: 500; color: var(--ink-2); }
 .legend--head { margin-top: 0; }
 .legend li { display: inline-flex; align-items: center; gap: var(--s-2); }
 .legend li::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--u); }
+.legend .legend__phone::before { background: #0d7480; box-shadow: 0 0 0 2px #ffffff, 0 0 0 3px var(--line-strong); }
+.legend .legend__area::before { width: 12px; height: 12px; background: color-mix(in srgb, #b25e00 12%, transparent); border: 2px dashed #b25e00; }
 [data-u="3"] { --u: var(--st-critical); } [data-u="2"] { --u: var(--st-high); }
 [data-u="1"] { --u: var(--st-low); } [data-u="0"] { --u: var(--st-none); }
 

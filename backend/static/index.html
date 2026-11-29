@@ -9,6 +9,7 @@
 <meta name="site-kind" content="software">
 <meta name="theme-color" content="#f7f9fa">
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -97,8 +98,8 @@
     <article class="card map-card">
       <div class="card__head">
         <div>
-          <h2>Report positions</h2>
-          <p class="card__sub">Where reports came from, placed against each other. Hover a point to read it.</p>
+          <h2>Live map</h2>
+          <p class="card__sub">Reports, phones and warning areas at their real GPS positions. Hover any of them to read it; click a report for its path.</p>
         </div>
         <div class="tabs" role="group" aria-label="Show on the map">
           <button type="button" data-map="open" aria-pressed="true">Open</button>
@@ -107,12 +108,12 @@
         </div>
       </div>
       <div class="map map--hero" data-map-box>
-        <svg id="map-overview" role="img" aria-label="Reports by position, coloured by urgency"></svg>
-        <div class="map__tip" hidden></div>
-        <p class="map__empty" hidden>No reports with a position yet.</p>
+        <div id="map-overview" class="map__canvas" role="region" aria-label="Street map: reports, phones and warning areas"></div>
+        <p class="map__empty" hidden>Nothing with a position yet. Reports and phones show up here once their GPS has a fix.</p>
+        <p class="map__note" hidden></p>
       </div>
       <ul class="legend" aria-label="Urgency colours">
-        <li data-u="3">Critical</li><li data-u="2">High</li><li data-u="1">Medium</li><li data-u="0">Low</li>
+        <li data-u="3">Critical</li><li data-u="2">High</li><li data-u="1">Medium</li><li data-u="0">Low</li><li class="legend__phone">Phone</li><li class="legend__area">Warning area</li>
       </ul>
     </article>
 
@@ -213,15 +214,15 @@
   <section class="view" data-view="map" aria-label="Map" hidden>
     <div class="card map-card">
       <div class="card__head">
-        <h2>All open reports</h2>
+        <h2>Live map: open reports, phones and warnings</h2>
         <ul class="legend legend--head" aria-label="Urgency colours">
-          <li data-u="3">Critical</li><li data-u="2">High</li><li data-u="1">Medium</li><li data-u="0">Low</li>
+          <li data-u="3">Critical</li><li data-u="2">High</li><li data-u="1">Medium</li><li data-u="0">Low</li><li class="legend__phone">Phone</li><li class="legend__area">Warning area</li>
         </ul>
       </div>
       <div class="map map--tall" data-map-box>
-        <svg id="map-full" role="img" aria-label="Open reports by position, coloured by urgency"></svg>
-        <div class="map__tip" hidden></div>
-        <p class="map__empty" hidden>No reports with a position yet.</p>
+        <div id="map-full" class="map__canvas" role="region" aria-label="Street map: reports, phones and warning areas"></div>
+        <p class="map__empty" hidden>Nothing with a position yet. Reports and phones show up here once their GPS has a fix.</p>
+        <p class="map__note" hidden></p>
       </div>
     </div>
   </section>
@@ -249,6 +250,8 @@
   <form method="dialog" class="dialog__foot"><button class="btn btn--secondary">Close trace</button></form>
 </dialog>
 
+<script src="/static/vendor/leaflet/leaflet.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/map.js"></script>
 </body>
 </html>

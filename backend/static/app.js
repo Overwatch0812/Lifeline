@@ -36,7 +36,7 @@ const VIEWS = {
   overview: ["Dashboard", "The live picture of the phone mesh, updated every 2 seconds."],
   reports: ["Reports", "Every report from the field, the most urgent first."],
   warnings: ["Warnings", "Warnings travel from this laptop to the gateway phone, then across the mesh."],
-  map: ["Map", "Where open reports came from, placed against each other. Not to scale."],
+  map: ["Map", "Open reports, phones and warning areas at their real positions, live."],
   briefing: ["Briefing", "A short summary of open reports, phones and warnings."],
 };
 
@@ -351,54 +351,8 @@ function renderWarnings(s) {
   }) : [el("p", { class: "muted-line" }, "No warnings sent yet.")]));
 }
 
-// ---------------------------------------------------------------- map (placeholder until the street map)
+// ---------------------------------------------------------------- map: see map.js (drawMap)
 
-function drawMap(svgId, s, filter) {
-  const svg = $(svgId), box = svg.parentElement;
-  const tip = box.querySelector(".map__tip"), empty = box.querySelector(".map__empty");
-  svg.replaceChildren();
-  const keep = { open: (i) => i.status !== "resolved", critical: (i) => i.status !== "resolved" && i.urgency >= 3, all: () => true }[filter];
-  const pts = s.incidents.filter((i) => i.lat != null && keep(i) && matches(i));
-  const { width: W, height: H } = svg.getBoundingClientRect();
-  empty.hidden = pts.length > 0;
-  if (!pts.length || !W || !H) { tip.hidden = true; return; }
-  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-  const pad = 40;
-  const lats = pts.map((p) => p.lat), lons = pts.map((p) => p.lon);
-  const [la0, la1, lo0, lo1] = [Math.min(...lats), Math.max(...lats), Math.min(...lons), Math.max(...lons)];
-  const sx = (lo) => (lo1 === lo0 ? W / 2 : pad + ((W - 2 * pad) * (lo - lo0)) / (lo1 - lo0));
-  const sy = (la) => (la1 === la0 ? H / 2 : H - pad - ((H - 2 * pad) * (la - la0)) / (la1 - la0));
-  const show = (p, x, y) => {
-    tip.replaceChildren(el("strong", {}, `${LEVEL[p.urgency || 0]} · phone ${p.phone}`), p.text, el("br"), el("span", {}, `${p.id} · ${ago(p.received_at, s.now)}`));
-    tip.style.left = `${x}px`; tip.style.top = `${y}px`;
-    tip.hidden = false;
-  };
-  for (const p of [...pts].sort((a, b) => a.urgency - b.urgency)) {   // critical drawn last, on top
-    const x = sx(p.lon), y = sy(p.lat), u = p.urgency || 0;
-    if (u >= 3) {
-      const halo = document.createElementNS(NS, "circle");
-      halo.setAttribute("cx", x); halo.setAttribute("cy", y); halo.setAttribute("r", 18);
-      halo.setAttribute("fill", COLOUR[3]); halo.setAttribute("fill-opacity", ".14"); halo.setAttribute("pointer-events", "none");
-      svg.append(halo);
-    }
-    const c = document.createElementNS(NS, "circle");
-    c.setAttribute("cx", x); c.setAttribute("cy", y); c.setAttribute("r", 8);
-    c.setAttribute("fill", COLOUR[u]); c.setAttribute("stroke", "#ffffff"); c.setAttribute("stroke-width", "2.5");
-    c.setAttribute("tabindex", "0");
-    c.setAttribute("aria-label", `${LEVEL[u]}: ${p.text}`);
-    c.addEventListener("mouseenter", () => show(p, x, y));
-    c.addEventListener("focus", () => show(p, x, y));
-    c.addEventListener("mouseleave", () => (tip.hidden = true));
-    c.addEventListener("blur", () => (tip.hidden = true));
-    c.addEventListener("click", () => showTrace(p.id));
-    svg.append(c);
-    // a small label above each point, like the values on a chart: phone and urgency
-    const label = `${p.phone} · ${LEVEL[u]}`, w = label.length * 7.4 + 14;
-    const lx = Math.min(Math.max(x - w / 2, 4), W - w - 4), ly = Math.max(y - 40, 4);
-    svg.append(svgEl("rect", { class: "map__label-bg", x: lx, y: ly, width: w, height: 22, rx: 6 }),
-      Object.assign(svgEl("text", { class: "map__label", x: lx + w / 2, y: ly + 15, "text-anchor": "middle" }), { textContent: label }));
-  }
-}
 window.addEventListener("resize", () => last && render(last));
 
 // ---------------------------------------------------------------- briefing + recordings

@@ -108,12 +108,18 @@ async def gateway_ingest(request: Request):
     now = db.now()
     if m.type == "M":
         return _ingest_report(m, now)
-    if m.type == "H":   # H|id|hops|deviceId|time|battery|peers
+    if m.type == "H":   # H|id|hops|deviceId|time|battery|peers[|lat,lon,accuracy]
         phone, battery, peers = m.fields[0], _int(m.fields[2]), _int(m.fields[3])
-        db.x("INSERT INTO phones VALUES (?,?,?,?) ON CONFLICT(phone) DO UPDATE SET "
+        db.x("INSERT INTO phones (phone, battery, peers, last_seen) VALUES (?,?,?,?) ON CONFLICT(phone) DO UPDATE SET "
              "battery=excluded.battery, peers=excluded.peers, last_seen=excluded.last_seen",
              (phone, battery, peers, now))
-        history.record("heartbeat", id=m.id, phone=phone, battery=battery, peers=peers, hops_left=m.hops)
+        pos = protocol.lat_lon(m.fields[4]) if len(m.fields) > 4 else None
+        if pos:   # no fix yet -> keep the last known position (the dashboard shows how old it is)
+            sent = _int(m.fields[1]) or now
+            db.x("UPDATE phones SET lat=?, lon=?, accuracy_m=?, located_at=? WHERE phone=? "
+                 "AND (located_at IS NULL OR located_at <= ?)", (pos[0], pos[1], pos[2], sent, phone, sent))
+        history.record("heartbeat", id=m.id, phone=phone, battery=battery, peers=peers, hops_left=m.hops,
+                       lat=pos[0] if pos else None, lon=pos[1] if pos else None)
         return {"ok": True}
     if m.type == "A":   # A|id|hops|warningId|deviceId|time
         warning_id, phone = m.fields[0], m.fields[1]
@@ -327,6 +333,14 @@ def _int(v: str) -> int | None:
 RECORDINGS.mkdir(exist_ok=True)
 app.mount("/recordings", StaticFiles(directory=RECORDINGS), name="recordings")
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+
+
+@app.get("/sw.js")
+def service_worker():
+    """Keeps the street-map tiles the browser has shown, so the map still works offline (static/sw.js).
+    Served from / because a service worker only looks after pages under its own path."""
+    return FileResponse(HERE / "static" / "sw.js", media_type="text/javascript",
+                        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
 
 @app.get("/")

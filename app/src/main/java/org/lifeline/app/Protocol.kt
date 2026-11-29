@@ -8,7 +8,9 @@ import java.util.Locale
  *   M|id|hops|time|lat,lon|text                                   report (text max 300 chars)
  *   W|id|hops|issued|expires|speakAt|lat,lon,radius|hazard|action|severity|signature
  *   A|id|hops|warningId|deviceId|time                             "I heard it"
- *   H|id|hops|deviceId|time|battery|peers                         heartbeat
+ *   H|id|hops|deviceId|time|battery|peers|lat,lon,accuracy        heartbeat (live position for the map)
+ *
+ * lat,lon is the phone's real GPS position; EMPTY when the phone has no fix yet.
  *
  * hops = relays still allowed (starts at 5). A phone forwards a NEW message once with hops-1.
  * The W signature does not cover hops, so relaying (changing hops) keeps the signature valid.
@@ -55,15 +57,17 @@ object Protocol {
     private fun clean(text: String): String =
         text.replace('|', '/').replace('\n', ' ').replace('\r', ' ').trim().take(MAX_TEXT)
 
-    private fun latLon(lat: Double, lon: Double): String =
-        String.format(Locale.US, "%.5f,%.5f", lat, lon)
+    /** 5 decimals = about 1 m. No fix -> empty field. */
+    fun latLon(fix: Fix?): String =
+        if (fix == null) "" else String.format(Locale.US, "%.5f,%.5f", fix.lat, fix.lon)
 
-    fun report(id: String, lat: Double, lon: Double, text: String): String =
-        "M|$id|$START_HOPS|${nowSec()}|${latLon(lat, lon)}|${clean(text)}"
+    fun report(id: String, fix: Fix?, text: String): String =
+        "M|$id|$START_HOPS|${nowSec()}|${latLon(fix)}|${clean(text)}"
 
     fun ack(id: String, warningId: String, deviceId: String): String =
         "A|$id|$START_HOPS|$warningId|$deviceId|${nowSec()}"
 
-    fun heartbeat(id: String, deviceId: String, battery: Int, peers: Int): String =
-        "H|$id|$START_HOPS|$deviceId|${nowSec()}|$battery|$peers"
+    fun heartbeat(id: String, deviceId: String, battery: Int, peers: Int, fix: Fix?): String =
+        "H|$id|$START_HOPS|$deviceId|${nowSec()}|$battery|$peers|" +
+            (if (fix == null) "" else latLon(fix) + "," + fix.accuracyM)
 }
