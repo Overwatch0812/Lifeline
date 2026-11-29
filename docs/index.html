@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="LifeLine: an offline phone mesh that relays emergency reports to a command post with AI triage, signed warnings and rescue SMS.">
+<title>LifeLine</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical project page for a hackathon jury
+   IDEA the mesh itself: phones in a disaster zone passing one report hop by hop to the command post
+   PICTURE a field of phones, links between them, a report token travelling to the laptop
+   COLOUR the dashboard's own brand: frost white, deep slate, teal links, signal red for critical
+   TYPE Instrument Sans + DM Mono (the dashboard's faces)
+   LAYOUT laptop: title and figures across the top, mesh picture full width beneath; phone: stacked */
+:root{color-scheme:light dark;--bg:light-dark(#f7f9fa,#0e1417);--card:light-dark(#ffffff,#162026);--ink:light-dark(#12202a,#e6eef1);--ink2:light-dark(#4a5a63,#9fb1b9);--line:light-dark(#d9e1e5,#26343b);--teal:light-dark(#0f7c7a,#3cc4bf);--teal-soft:light-dark(#dff1f0,#123634);--red:light-dark(#c42b1c,#ff6b5c);--slate:light-dark(#1d2d36,#0a1013)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Instrument Sans",system-ui,sans-serif;overflow-x:clip;margin:0}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(36px,5vw,52px);line-height:1.05;letter-spacing:-.02em;margin:0 0 12px;font-weight:700}
+h2{font-size:28px;line-height:1.15;letter-spacing:-.01em;margin:0 0 18px;font-weight:700}
+h3{font-size:17px;margin:0 0 6px;font-weight:600}
+p{margin:0 0 12px}
+.lead{font-size:18px;color:var(--ink2);max-width:62ch}
+.mono,code,pre{font-family:"DM Mono",ui-monospace,monospace;font-size:14px}
+a{color:var(--teal)}
+.top{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:32px;align-items:end}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(9em,1fr));gap:12px}
+.fig-n{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.fig-n b{display:block;font-size:30px;line-height:1.1;letter-spacing:-.02em;white-space:nowrap}
+.fig-n span{color:var(--ink2);font-size:14px}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
+.btn{display:inline-flex;align-items:center;height:44px;padding:0 20px;border-radius:999px;background:var(--teal);color:#fff;text-decoration:none;font-weight:600}
+.btn.alt{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.mesh{position:relative;height:clamp(300px,38vw,440px);margin-top:28px;background:var(--slate);border-radius:16px;overflow:hidden}
+.mesh>svg{position:absolute;inset:0;width:100%;height:100%}
+.mesh svg text{font:500 13px "DM Mono",monospace}
+.cap{position:absolute;left:16px;bottom:14px;right:16px;color:#c9d6db;font-size:14px;margin:0}
+.steps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;counter-reset:s}
+.step{padding:16px 16px 0 0;border-top:3px solid var(--teal);position:relative}
+.step::before{content:"";position:absolute;top:-9px;left:0;width:15px;height:15px;border-radius:50%;background:var(--bg);border:3px solid var(--teal)}
+.step p{color:var(--ink2);font-size:15px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:40px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px}
+.row{display:grid;grid-template-columns:9.5em minmax(0,1fr) auto;gap:12px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+.track{position:relative;height:22px}
+.track i{position:absolute;top:10px;height:2px;background:var(--line)}
+.track s,.track u{position:absolute;top:4px;width:14px;height:14px;border-radius:50%;margin-left:-7px}
+.track s{background:var(--ink2)}
+.track u{background:var(--teal)}
+.val{font-variant-numeric:tabular-nums;white-space:nowrap;font-size:14px;color:var(--ink2)}
+.val b{color:var(--ink)}
+.key{display:flex;gap:18px;font-size:14px;color:var(--ink2);margin-bottom:6px}
+.key span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:var(--ink2)}
+.key span.t::before{background:var(--teal)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 12px 10px 0;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600}
+td:first-child{font-weight:600;white-space:nowrap}
+.stack-list{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+.stack-list ul{margin:0;padding:0;list-style:none}
+.stack-list li{padding:6px 0;border-bottom:1px solid var(--line);font-size:15px}
+.stack-list li small{color:var(--ink2);font-family:"DM Mono",monospace;font-size:13px;margin-left:6px}
+pre{background:var(--slate);color:#dce7ea;border-radius:12px;padding:16px;overflow-x:auto;margin:0 0 12px}
+.alt-bg{background:light-dark(#eef3f5,#121b20)}
+footer{color:var(--ink2);font-size:14px}
+@media(max-width:900px){.top,.two{grid-template-columns:minmax(0,1fr)}.steps{grid-template-columns:minmax(0,1fr);gap:0}.step{border-top:0;border-left:3px solid var(--teal);padding:0 0 18px 20px}.step::before{top:0;left:-9px}.stack-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;white-space:normal}.stack td::before{content:attr(data-l);color:var(--ink2);font-weight:400}.row{grid-template-columns:7.5em minmax(0,1fr)}.row .val{grid-column:1/-1}.stack-list{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){.tok{display:none}}
+</style>
+</head>
+<body>
+
+<section class="band">
+<div class="wrap">
+  <div class="top">
+    <div>
+      <h1>LifeLine keeps emergency messages moving when the network is down</h1>
+      <p class="lead">Phones form a Bluetooth and Wi-Fi Direct mesh and pass field reports, hop by hop, to a command-post laptop. An offline AI model triages every report, the coordinator sends signed warnings back, and the rescue team gets each report by SMS.</p>
+      <div class="btns">
+        <a class="btn" href="https://github.com/Overwatch0812/Lifeline">Code and setup on GitHub</a>
+        <a class="btn alt" href="#how">How it works</a>
+      </div>
+    </div>
+    <div class="figs">
+      <div class="fig-n"><b>5 hops</b><span>per report, phone to phone</span></div>
+      <div class="fig-n"><b>80%</b><span>urgency accuracy (base 73%)</span></div>
+      <div class="fig-n"><b>4.7 s</b><span>per report on a laptop CPU</span></div>
+      <div class="fig-n"><b>0</b><span>cloud services needed for the core loop</span></div>
+    </div>
+  </div>
+  <div class="mesh" role="img" aria-label="Phones in a mesh relaying a report through three relays to the command-post laptop">
+    <svg id="mesh"></svg>
+    <p class="cap">A report from the phone on the left travels through three relays to the gateway phone, then by pinned HTTPS to the laptop.</p>
+  </div>
+</div>
+</section>
+
+<section class="band" id="how">
+<div class="wrap">
+  <h2>A report goes from a phone with no signal to the rescue team in five steps</h2>
+  <div class="steps">
+    <div class="step"><h3>1. Phone</h3><p>A person types a message in any language. The app adds GPS and time, and signs it with the phone's own Ed25519 key.</p></div>
+    <div class="step"><h3>2. Mesh</h3><p>Google Nearby connects phones automatically. Each new message is forwarded once with hops − 1; a seen-set drops duplicates.</p></div>
+    <div class="step"><h3>3. Gateway</h3><p>One phone forwards to the laptop over USB or Wi-Fi: HTTPS pinned to the laptop's certificate, plus a token. Messages wait until it answers.</p></div>
+    <div class="step"><h3>4. Command post</h3><p>The backend checks the signature, stores the report, and the fine-tuned model rates urgency, people, injuries, needs and hazard.</p></div>
+    <div class="step"><h3>5. Dashboard and SMS</h3><p>The report appears on the live map next to its AI reading. Vonage texts it to the rescue team with a Google Maps link.</p></div>
+  </div>
+</div>
+</section>
+
+<section class="band alt-bg">
+<div class="wrap two">
+  <div>
+    <h2>Our fine-tune triages better and twice as fast as the base model</h2>
+    <p>Gemma 4 E2B, fine-tuned with distil labs as a LoRA adapter, runs in llama.cpp on the laptop's CPU with no internet. Tested on 30 hand-written messages it never saw, in English, Hindi and German.</p>
+    <p>A safety rule can only raise urgency, never lower it. If the model is down, a keyword guess takes over and is labelled as such everywhere. The original message always sits next to the AI reading: a person decides.</p>
+  </div>
+  <div class="card">
+    <div class="key"><span>Base Gemma 4 E2B</span><span class="t">LifeLine fine-tune</span></div>
+    <div id="eval"></div>
+  </div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap two">
+  <div>
+    <h2>Warnings go back into the mesh, signed</h2>
+    <p>The coordinator picks a hazard, an action, a severity and an area. The laptop signs the warning with an Ed25519 key that never leaves it; every phone has the public key built in and drops anything that fails the check.</p>
+    <p>People tap <b>I heard it</b>, and the dashboard counts the confirmations. A Gemma-written briefing summarises open reports, phones and warnings, each point naming its report id.</p>
+  </div>
+  <div>
+    <h2>Built for hostile conditions</h2>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Threat</th><th>Protection</th></tr></thead>
+      <tbody>
+        <tr><td data-l="Threat">Fake warning</td><td data-l="Protection">Laptop-only Ed25519 key, checked on every phone</td></tr>
+        <tr><td data-l="Threat">Fake phone</td><td data-l="Protection">Per-phone keys, first key per phone id is pinned</td></tr>
+        <tr><td data-l="Threat">Rogue laptop</td><td data-l="Protection">Gateway trusts only the laptop's certificate</td></tr>
+        <tr><td data-l="Threat">Stranger on Wi-Fi</td><td data-l="Protection">Only token-protected gateway endpoints answer</td></tr>
+        <tr><td data-l="Threat">Flooding</td><td data-l="Protection">Size limits, rate limits, bounded AI and SMS queues</td></tr>
+        <tr><td data-l="Threat">Script in a report</td><td data-l="Protection">Text-only rendering, strict Content-Security-Policy</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</div>
+</section>
+
+<section class="band alt-bg">
+<div class="wrap">
+  <h2>Stack</h2>
+  <div class="stack-list">
+    <ul><li><b>Android app</b></li><li>Kotlin<small>2.2</small></li><li>Jetpack Compose, Material 3</li><li>Google Nearby Connections<small>19.3</small></li><li>Bouncy Castle Ed25519<small>1.87</small></li></ul>
+    <ul><li><b>Backend</b></li><li>Python, FastAPI<small>0.165</small></li><li>Uvicorn, HTTP + HTTPS</li><li>SQLite live state</li><li>cryptography<small>Ed25519, TLS</small></li></ul>
+    <ul><li><b>AI</b></li><li>Gemma 4 E2B</li><li>distil labs LoRA fine-tune</li><li>llama.cpp llama-server</li><li>offline, CPU only</li></ul>
+    <ul><li><b>Dashboard and APIs</b></li><li>Plain HTML, CSS, JS</li><li>Leaflet<small>1.9.4</small> + OpenStreetMap</li><li>Vonage SMS API</li><li>Google Maps links</li></ul>
+  </div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap two">
+  <div>
+    <h2>Run it</h2>
+    <p>On the command-post laptop (Windows). The first run creates the Python environment, a gateway token, the signing key and the HTTPS certificate.</p>
+<pre>git clone https://github.com/Overwatch0812/Lifeline.git
+cd Lifeline
+.\start.ps1</pre>
+    <p>Then build the Android app in Android Studio, install it on two or more phones, and set one as the gateway. Full steps, every API endpoint and the protocol are in the README.</p>
+  </div>
+  <div>
+    <h2>What it doesn't do yet</h2>
+    <p>Each link reaches tens of metres; coverage grows with every phone that joins. Android only, since iPhones can't join the Nearby mesh. The rescue SMS needs internet on the laptop. The start script is Windows only; macOS and Linux follow the manual steps.</p>
+    <p>Next: event history in ClickHouse for delivery and relay statistics, and a reply channel for the rescue team.</p>
+  </div>
+</div>
+</section>
+
+<footer class="band"><div class="wrap">LifeLine, an offline emergency mesh. Source: <a href="https://github.com/Overwatch0812/Lifeline">github.com/Overwatch0812/Lifeline</a>. Evaluation figures from model_service/eval_results.md in the repository.</div></footer>
+
+<script>
+{
+const E = [
+  ["Urgency accuracy", 73, 80, "%"],
+  ["Under-triage", 23, 13, "%", true],
+  ["Counts accuracy", 73, 87, "%"],
+  ["Hazard accuracy", 83, 97, "%"],
+  ["Invented numbers", 20, 7, "%", true],
+  ["Median latency", 8.4, 4.7, " s", true, 10],
+];
+document.getElementById("eval").innerHTML = E.map(([n, a, b, u, low, max]) => {
+  const m = max || 100, pa = a / m * 100, pb = b / m * 100, l = Math.min(pa, pb), w = Math.abs(pa - pb);
+  return `<div class="row"><span>${n}${low ? " <small style='color:var(--ink2)'>(lower is better)</small>" : ""}</span>
+    <div class="track"><i style="left:${l}%;width:${w}%"></i><s style="left:${pa}%"></s><u style="left:${pb}%"></u></div>
+    <span class="val">${a}${u} → <b>${b}${u}</b></span></div>`;
+}).join("");
+
+const s = document.getElementById("mesh");
+let seed = 7;
+const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+const draw = () => {
+  const W = s.clientWidth, H = s.clientHeight, top = 30, bot = H - 70;
+  seed = 7;
+  const path = [[0.07, 0.62], [0.27, 0.38], [0.46, 0.66], [0.64, 0.36], [0.8, 0.56]];
+  const extra = Array.from({ length: W < 520 ? 7 : 13 }, () => [0.05 + rnd() * 0.78, rnd()]);
+  const P = ([x, y]) => [x * W, top + y * (bot - top)];
+  const pts = path.map(P), ex = extra.map(P);
+  const laptop = [W * 0.93, top + 0.5 * (bot - top)];
+  let links = "";
+  const all = pts.concat(ex);
+  all.forEach((a, i) => all.forEach((b, j) => {
+    if (j > i && Math.hypot(a[0] - b[0], a[1] - b[1]) < Math.min(W * 0.2, 190))
+      links += `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="#3a5560" stroke-width="1"/>`;
+  }));
+  const route = pts.concat([laptop]);
+  const d = route.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
+  const phone = ([x, y], c) => `<rect x="${x - 8}" y="${y - 13}" width="16" height="26" rx="3.5" fill="${c}"/><rect x="${x - 5}" y="${y - 9}" width="10" height="16" rx="1" fill="#0a1013" opacity=".55"/>`;
+  const labels = W < 520 ? ["report", "", "", "", "gateway"] : ["report", "relay 1", "relay 2", "relay 3", "gateway"];
+  s.innerHTML = `${links}
+    <path d="${d}" fill="none" stroke="#3cc4bf" stroke-width="3" stroke-dasharray="7 6"/>
+    ${ex.map(p => phone(p, "#53707b")).join("")}
+    ${pts.map((p, i) => phone(p, i === 0 ? "#ff6b5c" : "#3cc4bf") + (labels[i] ? `<text x="${p[0]}" y="${p[1] + 30}" text-anchor="middle" fill="#dce7ea" style="paint-order:stroke;stroke:#1d2d36;stroke-width:4px">${labels[i]}</text>` : "")).join("")}
+    <rect x="${laptop[0] - 26}" y="${laptop[1] - 18}" width="52" height="34" rx="4" fill="#e6eef1"/>
+    <rect x="${laptop[0] - 21}" y="${laptop[1] - 13}" width="42" height="24" rx="2" fill="#0f7c7a"/>
+    <rect x="${laptop[0] - 33}" y="${laptop[1] + 16}" width="66" height="6" rx="3" fill="#e6eef1"/>
+    <text x="${laptop[0]}" y="${laptop[1] + 40}" text-anchor="middle" fill="#dce7ea">${W < 520 ? "laptop" : "command post"}</text>
+    <circle class="tok" r="7" fill="#ff6b5c"><animateMotion dur="6s" repeatCount="indefinite" path="${d}" keyPoints="0;1;1" keyTimes="0;0.8;1" calcMode="linear"/></circle>`;
+};
+const ro = new ResizeObserver(draw);
+ro.observe(s);
+}
+</script>
+</body>
+</html>
