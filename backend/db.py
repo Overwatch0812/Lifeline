@@ -58,6 +58,11 @@ CREATE TABLE IF NOT EXISTS acks (
     PRIMARY KEY (warning_id, phone)
 );
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS phone_keys (           -- each phone's public key, first one wins
+    phone      TEXT PRIMARY KEY,
+    pubkey     TEXT NOT NULL,
+    first_seen INTEGER NOT NULL
+);
 """
 
 
@@ -106,7 +111,7 @@ def clear_live_data(include_phones: bool = False) -> None:
     reused id as already seen."""
     with _lock:
         with _con:
-            for table in CLEARABLE + (("phones",) if include_phones else ()):
+            for table in CLEARABLE + (("phones", "phone_keys") if include_phones else ()):
                 _con.execute(f"DELETE FROM {table}")
 
 

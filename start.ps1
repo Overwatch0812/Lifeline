@@ -1,4 +1,4 @@
-# LifeLine command post: one command to start everything.
+﻿# LifeLine command post: one command to start everything.
 #
 #   .\start.ps1            set up (first run), link the USB phones, start the backend, open the dashboard
 #   .\start.ps1 -Test      run the backend tests instead
@@ -69,7 +69,7 @@ if ($busy) {
 }
 
 # ---------------------------------------------------------------- 4. USB link to the gateway phone
-# adb reverse makes the phone's 127.0.0.1:8000 reach this laptop. It is lost whenever the cable is
+# adb reverse makes the phone's 127.0.0.1:8443 (the HTTPS gateway) reach this laptop. It is lost whenever the cable is
 # replugged, so a background job re-applies it every 5 s for every connected phone.
 $Adb = Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe"
 if (-not (Test-Path $Adb)) { $cmd = Get-Command adb -ErrorAction SilentlyContinue; if ($cmd) { $Adb = $cmd.Source } else { $Adb = $null } }
@@ -81,29 +81,34 @@ if ($Adb) {
             $serials = & $adb devices 2>$null | Select-String "\tdevice$" | ForEach-Object { ($_ -split "\t")[0] }
             foreach ($s in $serials) {
                 $list = & $adb -s $s reverse --list 2>$null
-                if (-not ($list -match "tcp:8000")) { & $adb -s $s reverse tcp:8000 tcp:8000 2>$null | Out-Null; "linked $s" }
+                if (-not ($list -match "tcp:8443")) { & $adb -s $s reverse tcp:8443 tcp:8443 2>$null | Out-Null; "linked $s" }
             }
             Start-Sleep 5
         }
     }
-    Say "USB link: watching for phones (adb reverse tcp:8000)."
+    Say "USB link: watching for phones (adb reverse tcp:8443)."
 } else {
     Say "adb not found: the gateway phone cannot reach the laptop over USB. Install Android platform-tools."
 }
 
 # ---------------------------------------------------------------- 4b. gateway over Wi-Fi (no cable)
 # The gateway phone can also join this laptop's Wi-Fi (Windows Mobile Hotspot works without internet)
-# and send to the address below. Only the token-protected gateway endpoints answer other devices.
+# and send to the address below over HTTPS (port 8443, the laptop's own pinned certificate). Only the
+# token-protected gateway endpoints answer other devices; the dashboard (port 8000) is this laptop only.
 $wifi = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
     Where-Object { $_.IPAddress -notmatch "^(127\.|169\.254\.)" -and $_.AddressState -eq "Preferred" -and $_.InterfaceAlias -notmatch "vEthernet|WSL|Hyper-V|VirtualBox|VMware|Loopback" } |
-    ForEach-Object { "{0}:8000  ({1})" -f $_.IPAddress, $_.InterfaceAlias }
+    ForEach-Object { "{0}  ({1})" -f $_.IPAddress, $_.InterfaceAlias }
 if ($wifi) {
     Say "Gateway over Wi-Fi: on the gateway phone, join this laptop's Wi-Fi/hotspot and type as Laptop address:"
     foreach ($w in $wifi) { Say "    $w" }
-    $rule = Get-NetFirewallRule -DisplayName "LifeLine gateway (port 8000)" -ErrorAction SilentlyContinue
+    $rule = Get-NetFirewallRule -DisplayName "LifeLine gateway HTTPS (port 8443)" -ErrorAction SilentlyContinue
     if (-not $rule) {
-        Say "    First time only: allow port 8000 through the Windows firewall. In an ADMIN PowerShell run:"
-        Say "    New-NetFirewallRule -DisplayName 'LifeLine gateway (port 8000)' -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow -Profile Any"
+        Say "    First time only: allow port 8443 through the Windows firewall. In an ADMIN PowerShell run:"
+        Say "    New-NetFirewallRule -DisplayName 'LifeLine gateway HTTPS (port 8443)' -Direction Inbound -Protocol TCP -LocalPort 8443 -Action Allow -Profile Any"
+    }
+    if (Get-NetFirewallRule -DisplayName "LifeLine gateway (port 8000)" -ErrorAction SilentlyContinue) {
+        Say "    The old plain-HTTP rule for port 8000 is no longer needed. In an ADMIN PowerShell:"
+        Say "    Remove-NetFirewallRule -DisplayName 'LifeLine gateway (port 8000)'"
     }
 } else {
     Say "Gateway over Wi-Fi: no network yet. Turn on Mobile Hotspot (Settings -> Network) and restart this."

@@ -2,8 +2,13 @@ package org.lifeline.app
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
+import java.security.cert.X509Certificate
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.X509TrustManager
 
 /**
  * Contract 4 — gateway API.
@@ -12,9 +17,14 @@ import java.net.URL
  * Both need the header X-Gateway-Token.
  *
  * The gateway phone reaches the laptop either
- *   - through USB:  adb -s SERIAL reverse tcp:8000 tcp:8000, so 127.0.0.1:8000 = the laptop, or
- *   - over Wi-Fi (the laptop's hotspot, no internet needed): the laptop's address, e.g. 192.168.137.1:8000.
+ *   - through USB:  adb -s SERIAL reverse tcp:8443 tcp:8443, so 127.0.0.1:8443 = the laptop, or
+ *   - over Wi-Fi (the laptop's hotspot, no internet needed): the laptop's address, e.g. 192.168.137.1.
  * The address is read on every call, so changing it in the app takes effect straight away.
+ *
+ * Always HTTPS, and ONLY to the laptop's own certificate: its SHA-256 fingerprint is built into the
+ * app (BuildConfig.GATEWAY_CERT_SHA256, from backend/keys/gateway_tls_cert.pem). Any other server on
+ * the Wi-Fi, even one with a valid public certificate, is refused, so nobody can read or fake the
+ * gateway traffic. Plain HTTP is switched off for the whole app (network_security_config.xml).
  *
  * All calls are BLOCKING — call them from a background thread (MeshService does this).
  *
@@ -55,9 +65,11 @@ class GatewayClient(
     @Volatile var lastError: String = ""
 
     private fun request(method: String, path: String, body: String?, type: String?): Pair<Int, String> {
-        var conn: HttpURLConnection? = null
+        var conn: HttpsURLConnection? = null
         return try {
-            conn = (URL(baseUrl(address()) + path).openConnection() as HttpURLConnection).apply {
+            conn = (URL(baseUrl(address()) + path).openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = pinnedFactory
+                hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }   // the pin below IS the check
                 requestMethod = method
                 connectTimeout = 3000
                 readTimeout = 5000
@@ -83,15 +95,40 @@ class GatewayClient(
     }
 
     companion object {
-        const val USB_ADDRESS = "127.0.0.1:8000"
+        const val PORT = 8443
+        const val USB_ADDRESS = "127.0.0.1:$PORT"
 
-        /** "192.168.137.1" -> "http://192.168.137.1:8000"; empty -> the USB address. */
+        /**
+         * "192.168.137.1" -> "https://192.168.137.1:8443"; empty -> the USB address. Always https.
+         * An old address with the plain-HTTP port 8000 (saved before HTTPS) is moved to 8443.
+         */
         fun baseUrl(address: String): String {
-            var a = address.trim().trimEnd('/').ifEmpty { USB_ADDRESS }
-            if (!a.startsWith("http://") && !a.startsWith("https://")) a = "http://$a"
-            val hostPart = a.substringAfter("://")
-            if (!hostPart.contains(':')) a = "$a:8000"
-            return a
+            var host = address.trim().trimEnd('/').ifEmpty { USB_ADDRESS }
+                .removePrefix("https://").removePrefix("http://")
+            if (host.endsWith(":8000")) host = host.removeSuffix(":8000")
+            if (!host.contains(':')) host = "$host:$PORT"
+            return "https://$host"
+        }
+
+        /** Trusts exactly one certificate: the one whose SHA-256 (hex) is [pin]. */
+        fun pinnedTrust(pin: String): X509TrustManager = object : X509TrustManager {
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) =
+                throw java.security.cert.CertificateException("no client certificates")
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+                val leaf = chain.firstOrNull() ?: throw java.security.cert.CertificateException("no certificate")
+                val got = MessageDigest.getInstance("SHA-256").digest(leaf.encoded).joinToString("") { "%02x".format(it) }
+                if (pin.length != 64 || !MessageDigest.isEqual(got.toByteArray(), pin.lowercase().toByteArray())) {
+                    throw java.security.cert.CertificateException("not the command post's certificate")
+                }
+                leaf.checkValidity()
+            }
+        }
+
+        private val pinnedFactory: SSLSocketFactory by lazy {
+            SSLContext.getInstance("TLS").apply {
+                init(null, arrayOf(pinnedTrust(BuildConfig.GATEWAY_CERT_SHA256)), java.security.SecureRandom())
+            }.socketFactory
         }
 
         /**

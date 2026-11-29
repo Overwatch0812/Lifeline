@@ -3,7 +3,7 @@ import time
 
 import history
 import protocol
-from conftest import wait_for
+from conftest import sign_line, wait_for
 
 NOW = int(time.time())
 
@@ -47,7 +47,7 @@ def test_report_is_stored_rated_and_deduplicated(client, gw):
 
 
 def test_raw_line_body_also_works(client, gw):
-    r = client.post("/gateway/ingest", content=report(2), headers=gw.headers)
+    r = client.post("/gateway/ingest", content=sign_line(report(2)), headers=gw.headers)
     assert r.status_code == 200 and incident(client, "B313-2")
 
 

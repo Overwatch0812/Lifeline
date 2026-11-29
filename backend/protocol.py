@@ -42,6 +42,8 @@ def parse(raw: str) -> MeshLine:
     if not line or len(line) > 2000:
         raise BadLine("empty or too long")
     parts = line.split("|")
+    if len(parts) > 16:
+        raise BadLine("too many fields")
     if len(parts) < 4 or parts[0] not in TYPES:
         raise BadLine("unknown type")
     try:
@@ -87,7 +89,7 @@ def lat_lon(field: str) -> tuple[float, float, int | None] | None:
 
 def as_report(m: MeshLine) -> Report:
     t, latlon = m.fields[0], m.fields[1]
-    text = "|".join(m.fields[2:])        # phones replace '|' in text, but be tolerant
+    text = "|".join(m.fields[2:])[:500]  # phones replace '|' in text and cap it at 300
     pos = lat_lon(latlon)
     lat, lon = (pos[0], pos[1]) if pos else (None, None)
     return Report(m.id, m.origin_phone, m.hops, int(t) if t.isdigit() else int(time.time()), lat, lon, text)

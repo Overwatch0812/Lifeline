@@ -25,6 +25,8 @@ import env
 env.load()   # before the modules below read their settings
 
 import hmac
+from collections import defaultdict, deque
+from urllib.parse import urlsplit
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -38,6 +40,10 @@ from pydantic import BaseModel, Field
 
 import ai
 import briefing
+import ipaddress
+import phone_auth
+import threading
+import tls
 import db
 import history
 import protocol
@@ -54,7 +60,8 @@ app = FastAPI(title="LifeLine command post", docs_url="/docs")
 # The gateway phone may reach this laptop over Wi-Fi (the laptop's hotspot), so the backend listens on
 # the network. Only the gateway endpoints (token protected) answer other devices: the dashboard, its
 # API (warnings, clear data, ...) and /docs answer ONLY this laptop. adb reverse (USB) counts as local.
-HOST = os.environ.get("LIFELINE_HOST", "0.0.0.0")
+HOST = os.environ.get("LIFELINE_HOST", "0.0.0.0")        # where the HTTPS gateway listens
+GATEWAY_TLS_PORT = int(os.environ.get("LIFELINE_GATEWAY_PORT", "8443"))
 LOCAL_CLIENTS = {h.strip() for h in os.environ.get("LIFELINE_LOCAL_CLIENTS", "127.0.0.1,::1,localhost").split(",") if h.strip()}
 
 
@@ -109,14 +116,83 @@ async def security_headers(request, call_next):
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
     return response
+
+
+# ---------------------------------------------------------------- access control and limits
+# Host check: the backend is reached as 127.0.0.1 / localhost (dashboard) or by IP address (gateway
+# over Wi-Fi). A DOMAIN name in Host means DNS rebinding: a web page pointing its own domain at
+# 127.0.0.1 to reach this API from the user's browser. Refused.
+def _host_ok(host_header: str) -> bool:
+    host = urlsplit(f"//{host_header}").hostname or ""
+    if host == "localhost" or host == "testserver":          # testserver: FastAPI's test client
+        return True
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+# Cross-site requests: a page on another site must not be able to make the browser call this API
+# (send a warning, clear data). Browsers mark them with Origin / Sec-Fetch-Site.
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+MAX_BODY = {"/gateway/": 16 * 1024}       # one mesh line is at most a few hundred bytes
+MAX_BODY_DEFAULT = 64 * 1024
+RATE_PER_S, RATE_BURST = 50, 400          # gateway requests per client (a full queue flushes fast)
+_buckets: dict[str, list[float]] = defaultdict(lambda: [RATE_BURST, time.monotonic()])
+_bucket_lock = threading.Lock()
+
+
+def _rate_ok(client: str) -> bool:
+    with _bucket_lock:
+        b = _buckets[client]
+        now = time.monotonic()
+        b[0] = min(RATE_BURST, b[0] + (now - b[1]) * RATE_PER_S)
+        b[1] = now
+        if b[0] < 1:
+            return False
+        b[0] -= 1
+        if len(_buckets) > 10_000:        # bounded: forget idle clients
+            _buckets.clear()
+        return True
+
+
+@app.middleware("http")
+async def access_and_limits(request, call_next):
+    if not _host_ok(request.headers.get("host", "")):
+        return JSONResponse({"detail": "bad Host header"}, 400)
+    if request.method not in SAFE_METHODS:
+        origin = request.headers.get("origin")
+        if origin and urlsplit(origin).netloc != request.headers.get("host"):
+            return JSONResponse({"detail": "cross-site request refused"}, 403)
+        if request.headers.get("sec-fetch-site") == "cross-site":
+            return JSONResponse({"detail": "cross-site request refused"}, 403)
+    limit = next((n for p, n in MAX_BODY.items() if request.url.path.startswith(p)), MAX_BODY_DEFAULT)
+    try:
+        if int(request.headers.get("content-length") or 0) > limit:
+            return JSONResponse({"detail": "request too large"}, 413)
+    except ValueError:
+        return JSONResponse({"detail": "bad Content-Length"}, 400)
+    if request.url.path.startswith("/gateway/"):
+        if not _rate_ok(request.client.host if request.client else "?"):
+            return JSONResponse({"detail": "too many requests, slow down"}, 429, headers={"Retry-After": "2"})
+    return await call_next(request)
+
+
 ai_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai")
+AI_QUEUE_MAX = 30                         # more waiting reports than this: keyword guess right away
+_ai_waiting = 0
+_ai_lock = threading.Lock()
 
 
 # ----------------------------------------------------------------------------- gateway (phone)
 
 def _check_token(request: Request) -> None:
+    if not GATEWAY_TOKEN:
+        # No open mode: without a token anyone on the network could feed the dashboard.
+        raise HTTPException(503, "gateway token not set: set LIFELINE_GATEWAY_TOKEN in backend/.env")
     sent = request.headers.get("X-Gateway-Token", "").strip()
-    if GATEWAY_TOKEN and not hmac.compare_digest(sent.encode(), GATEWAY_TOKEN.encode()):
+    if not hmac.compare_digest(sent.encode(), GATEWAY_TOKEN.encode()):
         raise HTTPException(401, "bad gateway token")
 
 
@@ -124,7 +200,10 @@ def _check_token(request: Request) -> None:
 async def gateway_ingest(request: Request):
     """One mesh line from the gateway phone. Body {"message": "M|..."} or the raw line."""
     _check_token(request)
-    body = (await request.body()).decode("utf-8", "replace").strip()
+    data = await request.body()
+    if len(data) > MAX_BODY["/gateway/"]:
+        raise HTTPException(413, "request too large")
+    body = data.decode("utf-8", "replace").strip()
     raw = body
     if body.startswith("{"):
         try:
@@ -137,6 +216,16 @@ async def gateway_ingest(request: Request):
     except protocol.BadLine as e:
         history.record("bad_line", detail=str(e), raw=raw[:200])
         raise HTTPException(400, f"bad mesh line: {e}")
+
+    if m.type in phone_auth.SIGNED_TYPES:
+        try:
+            m = phone_auth.verify(m)          # from here on: authentic, key and signature removed
+        except phone_auth.Rejected as e:
+            history.record("unauthentic", id=m.id, type=m.type, reason=str(e))
+            raise HTTPException(e.status, str(e))
+        except protocol.BadLine as e:
+            history.record("bad_line", detail=str(e), raw=raw[:200])
+            raise HTTPException(400, f"bad mesh line: {e}")
 
     now = db.now()
     if m.type == "M":
@@ -178,12 +267,28 @@ def _ingest_report(m: protocol.MeshLine, now: int) -> dict:
     history.record("report_received", id=r.id, phone=r.phone, sent_at=r.sent_at, received_at=now,
                    delivery_s=now - r.sent_at, hops_left=r.hops_left,
                    relays=protocol.START_HOPS - r.hops_left, lat=r.lat, lon=r.lon, text=r.text)
-    ai_pool.submit(_analyze, r)      # never block the gateway on the model
+    global _ai_waiting
+    with _ai_lock:
+        busy = _ai_waiting >= AI_QUEUE_MAX
+        if not busy:
+            _ai_waiting += 1
+    if busy:                          # flood: never queue without limit, rate it right away
+        _store_rating(r, {**ai._keywords(r.text), "summary": "AI busy (too many reports); keyword guess"})
+    else:
+        ai_pool.submit(_analyze, r)   # never block the gateway on the model
     return {"ok": True, "new": True}
 
 
 def _analyze(r: protocol.Report) -> None:
-    res = ai.analyze(r.id, r.text, r.lat, r.lon)
+    global _ai_waiting
+    try:
+        _store_rating(r, ai.analyze(r.id, r.text, r.lat, r.lon))
+    finally:
+        with _ai_lock:
+            _ai_waiting -= 1
+
+
+def _store_rating(r: protocol.Report, res: dict) -> None:
     db.x("UPDATE incidents SET urgency=?, urgency_src=?, ai_category=?, ai_summary=?, ai_raw=?, updated_at=? "
          "WHERE id=?",
          (res["urgency"], res["source"], res["category"], res["summary"], res["raw"], db.now(), r.id))
@@ -216,7 +321,8 @@ def state():
     warnings = db.q(
         "SELECT w.*, (SELECT COUNT(*) FROM acks a WHERE a.warning_id=w.id) AS confirmed "
         "FROM warnings w ORDER BY created_at DESC LIMIT 50")
-    phones = db.q("SELECT * FROM phones ORDER BY last_seen DESC")
+    phones = db.q("SELECT p.*, (k.pubkey IS NOT NULL) AS verified FROM phones p "
+                  "LEFT JOIN phone_keys k ON k.phone = p.phone ORDER BY p.last_seen DESC")
     return {
         "now": now,
         "gateway": {"online": last_poll is not None and now - last_poll <= GATEWAY_ONLINE_S,
@@ -316,6 +422,16 @@ def briefing_stream():
                              headers={"X-Briefing-Source": GEMMA_SRC, "Cache-Control": "no-store"})
 
 
+@app.post("/api/phones/{phone}/forget-key")
+def forget_phone_key(phone: str):
+    """A reinstalled app has a new key: forget the old one so the phone is accepted again."""
+    if not phone_auth.PHONE_ID.match(phone):
+        raise HTTPException(422, "not a phone id")
+    forgotten = phone_auth.forget(phone)
+    history.record("phone_key_forgotten", phone=phone, existed=forgotten)
+    return {"ok": True, "forgotten": forgotten}
+
+
 class ClearData(BaseModel):
     confirm: Literal["CLEAR"]   # guards against an accidental call
 
@@ -383,11 +499,18 @@ def index():
 
 if __name__ == "__main__":
     import uvicorn
-    print(f"Gateway token: {'required' if GATEWAY_TOKEN else 'NOT checked (set LIFELINE_GATEWAY_TOKEN in backend/.env)'}")
+    print(f"Gateway token: {'required' if GATEWAY_TOKEN else 'NOT SET: the gateway is refused (set LIFELINE_GATEWAY_TOKEN in backend/.env)'}")
     print(f"Warning signing key: {signing.fingerprint()} (the app screen must show the same)")
+    cert, key = tls.ensure()
+    print(f"Gateway certificate: {tls.fingerprint()[:16]}… (the app is built with it)")
     print(f"AI: {ai.status()}")
     print(f"AI: briefing by Gemma at {briefing.LLAMA_URL} (template if it is not running)")
     print("Dashboard: http://127.0.0.1:8000 (this laptop only)")
-    if HOST not in ("127.0.0.1", "localhost"):
-        print("Gateway over Wi-Fi: type this laptop's address into the app (start.ps1 prints it)")
-    uvicorn.run(app, host=HOST, port=8000, log_level="warning")
+    print(f"Gateway (phones): https://<this laptop>:{GATEWAY_TLS_PORT} (USB: 127.0.0.1:{GATEWAY_TLS_PORT})")
+
+    # The gateway phone talks HTTPS (port 8443) on the network and over USB (adb reverse); the
+    # dashboard is plain HTTP on 127.0.0.1 only, so it is never reachable from the network.
+    gateway_server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=GATEWAY_TLS_PORT, log_level="warning",
+                                                   ssl_certfile=str(cert), ssl_keyfile=str(key)))
+    threading.Thread(target=gateway_server.run, name="gateway-https", daemon=True).start()
+    uvicorn.run(app, host="127.0.0.1", port=8000, log_level="warning")

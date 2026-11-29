@@ -142,6 +142,8 @@ def _pieces(resp, fact_text: str) -> Iterator[str]:
     text = "".join(parts).strip()
     if text:
         _cache[key(fact_text)] = text
+        while len(_cache) > 32:                 # bounded: only recent pictures are worth keeping
+            _cache.pop(next(iter(_cache)))
 
 
 def write(fact_text: str) -> tuple[str, float]:

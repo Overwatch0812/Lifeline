@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Plain HTTP to the command-post laptop: over the USB cable (127.0.0.1 via adb reverse) or over its
-     Wi-Fi hotspot (a local address like 192.168.137.1, typed into the app). Android cannot limit this to
-     private addresses, so it is allowed in general; the app only ever talks to the address typed in, and
-     every gateway call carries the gateway token. Warnings from the laptop are also signed (Ed25519). -->
+<!-- No plain HTTP anywhere. The gateway talks HTTPS to the command-post laptop and trusts ONLY that
+     laptop's own certificate (pinned by fingerprint in GatewayClient.kt), over USB or Wi-Fi. -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true" />
+    <base-config cleartextTrafficPermitted="false" />
 </network-security-config>

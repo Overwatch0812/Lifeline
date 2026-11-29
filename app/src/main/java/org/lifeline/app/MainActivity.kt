@@ -292,7 +292,7 @@ private fun MeshScreen(prefs: Prefs, onConnect: () -> Unit) {
             OutlinedTextField(
                 value = address, onValueChange = { address = it; prefs.laptopAddress = it },
                 label = { Text("Laptop address") },
-                supportingText = { Text("USB cable: ${GatewayClient.USB_ADDRESS}. Wi-Fi: the address the laptop shows, e.g. 192.168.137.1:8000") },
+                supportingText = { Text("USB cable: ${GatewayClient.USB_ADDRESS}. Wi-Fi: the address the laptop shows, e.g. 192.168.137.1 (HTTPS, port 8443)") },
                 singleLine = true, modifier = Modifier.fillMaxWidth()
             )
         }

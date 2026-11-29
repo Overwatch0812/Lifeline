@@ -47,13 +47,32 @@ def client():
     return TestClient(server.app)
 
 
+def phone_key(phone: str):
+    """Each test phone's own signing key, derived at run time (like a real phone's, but repeatable)."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    return Ed25519PrivateKey.from_private_bytes(hashlib.sha256(f"test-phone-{phone}".encode()).digest())
+
+
+def sign_line(line: str, key=None) -> str:
+    """Sign an M/A/H line the way the app does: ...|<public key>|<signature over the line minus hops>."""
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    parts = line.split("|")
+    key = key or phone_key(parts[1].split("-")[0])
+    pub = base64.b64encode(key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)).decode()
+    signed = "|".join(parts[:2] + parts[3:] + [pub])
+    sig = base64.urlsafe_b64encode(key.sign(signed.encode())).decode().rstrip("=")
+    return f"{line}|{pub}|{sig}"
+
+
 @pytest.fixture
 def gw(client):
-    """Talks to the backend like the gateway phone: with the right token."""
+    """Talks to the backend like the gateway phone: with the right token, phone messages signed."""
     class Gateway:
         headers = {"X-Gateway-Token": TOKEN}
 
-        def send(self, line: str):
+        def send(self, line: str, sign: bool = True):
+            if sign and line[:2] in ("M|", "A|", "H|"):
+                line = sign_line(line)
             return client.post("/gateway/ingest", json={"message": line}, headers=self.headers)
 
         def outbox(self):

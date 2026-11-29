@@ -29,6 +29,9 @@ data class MeshMsg(
 
     /** Fields after hops, e.g. for 'A': [warningId, deviceId, time]. */
     fun fields(): List<String> = rest.split("|")
+
+    /** [rest] without the phone's public key and signature (M, A, H are signed by PhoneAuth). */
+    fun body(): String = if (type == 'W') rest else rest.substringBeforeLast('|').substringBeforeLast('|')
 }
 
 object Protocol {

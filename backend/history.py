@@ -16,6 +16,7 @@ import threading
 import time
 from pathlib import Path
 
+MAX_BYTES = 50 * 1024 * 1024
 EVENTS = Path(os.environ.get("LIFELINE_DATA_DIR") or Path(__file__).parent / "data") / "events.jsonl"
 _lock = threading.Lock()
 
@@ -23,6 +24,8 @@ _lock = threading.Lock()
 def record(event: str, **data) -> None:
     row = {"t_ms": int(time.time() * 1000), "event": event, **data}
     EVENTS.parent.mkdir(parents=True, exist_ok=True)
+    if EVENTS.exists() and EVENTS.stat().st_size > MAX_BYTES:
+        archive()                       # bounded: a flood of messages cannot fill the disk with one file
     with _lock, EVENTS.open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 

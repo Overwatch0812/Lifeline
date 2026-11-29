@@ -1,3 +1,6 @@
+import java.security.MessageDigest
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -35,6 +38,21 @@ android {
                 "warnings. Run start.ps1 (or python backend/signing.py) once, then build again.")
         }
         buildConfigField("String", "WARNING_PUBLIC_KEY", "\"$warningKey\"")
+
+        // The laptop's HTTPS certificate (backend/keys/gateway_tls_cert.pem, made on its first start).
+        // The gateway trusts ONLY this certificate: its SHA-256 is built in here (public, not a secret).
+        val certFile = rootProject.file("backend/keys/gateway_tls_cert.pem")
+        val certPin = if (certFile.exists()) {
+            val cert = CertificateFactory.getInstance("X.509")
+                .generateCertificate(certFile.inputStream()) as X509Certificate
+            MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+                .joinToString("") { "%02x".format(it) }
+        } else ""
+        if (certPin.isEmpty()) {
+            logger.warn("LifeLine: backend/keys/gateway_tls_cert.pem not found - the gateway of this build " +
+                "cannot reach the laptop. Run start.ps1 once, then build again.")
+        }
+        buildConfigField("String", "GATEWAY_CERT_SHA256", "\"$certPin\"")
     }
 
     buildTypes {

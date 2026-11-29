@@ -102,7 +102,9 @@ class MeshService : Service(), MeshManager.Listener {
         mesh = MeshManager(this, prefs.deviceId, log, neverConnectTo = { prefs.neverConnectTo })
         mesh.listener = this
         // Only warnings signed by the command post are shown, notified and passed on.
-        mesh.accept = { m -> m.type != 'W' || checkWarning(m) }
+        // Reports, confirmations and heartbeats must be signed by the phone that started them.
+        PhoneAuth.init(this)
+        mesh.accept = { m -> if (m.type == 'W') checkWarning(m) else checkPhone(m) }
 
         gateway = GatewayClient(address = { prefs.laptopAddress }, token = { prefs.gatewayToken })
         synchronized(pending) { pendingCount.value = pending.count { !it.startsWith("H|") } }   // saved from last run
@@ -160,14 +162,14 @@ class MeshService : Service(), MeshManager.Listener {
 
     /** Sent with the phone's real position (empty if it has none yet; the text still goes out). */
     fun sendReport(text: String) {
-        mesh.send(Protocol.report(prefs.nextMessageId(), LocationTracker.fix.value, text))
+        mesh.send(PhoneAuth.sign(Protocol.report(prefs.nextMessageId(), LocationTracker.fix.value, text)))
     }
 
     /** Call this when the person taps "I heard it". Once per warning. */
     fun sendAck(warningId: String) {
         if (warningId in acked.value) return
         acked.value = acked.value + warningId
-        mesh.send(Protocol.ack(prefs.nextMessageId(), warningId, prefs.deviceId))
+        mesh.send(PhoneAuth.sign(Protocol.ack(prefs.nextMessageId(), warningId, prefs.deviceId)))
     }
 
     // ------------------------------------------------------------------ MeshManager.Listener
@@ -176,7 +178,7 @@ class MeshService : Service(), MeshManager.Listener {
         onMessageHook?.invoke(msg, fromName)
         if (msg.type == 'M') {
             // M rest = time|lat,lon|text  (text never contains '|')
-            val text = msg.rest.split("|", limit = 3).getOrNull(2).orEmpty()
+            val text = msg.body().split("|", limit = 3).getOrNull(2).orEmpty()
             val origin = msg.id.substringBefore('-')          // id = "<phoneId>-<n>"
             val line = if (fromName == null) "me: $text"
                        else if (origin == fromName) "$origin: $text"
@@ -214,6 +216,18 @@ class MeshService : Service(), MeshManager.Listener {
         // The same fake arrives from every neighbour: tell the user once per id.
         if (blocked.add("${m.id}|${result.name}")) {
             val line = "✗ Blocked warning ${m.id}: ${result.reason}"
+            messages.value = (listOf(UiMessage(line)) + messages.value).take(100)
+        }
+        return false
+    }
+
+    /** Runs on the main thread (MeshManager). False = drop the message: fake, changed or unsigned. */
+    private fun checkPhone(m: MeshMsg): Boolean {
+        val result = PhoneAuth.check(m)
+        if (result == PhoneAuth.Result.OK) return true
+        log.write("phone_msg_rejected", m.id, m.hops, detail = result.name)
+        if (m.type == 'M' && blocked.add("${m.id}|${result.name}")) {
+            val line = "✗ Blocked report ${m.id}: ${result.reason}"
             messages.value = (listOf(UiMessage(line)) + messages.value).take(100)
         }
         return false
@@ -296,8 +310,8 @@ class MeshService : Service(), MeshManager.Listener {
         val battery = (getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
             .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
         lastHeartbeatMs = System.currentTimeMillis()
-        mesh.send(Protocol.heartbeat(prefs.nextMessageId(), prefs.deviceId, battery, peers.value.size,
-            LocationTracker.fix.value))
+        mesh.send(PhoneAuth.sign(Protocol.heartbeat(prefs.nextMessageId(), prefs.deviceId, battery, peers.value.size,
+            LocationTracker.fix.value)))
     }
 
     private fun pollOutbox() {

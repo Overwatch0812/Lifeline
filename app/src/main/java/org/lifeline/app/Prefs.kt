@@ -32,7 +32,7 @@ class Prefs(context: Context) {
         get() = p.getString("gatewayToken", "") ?: ""
         set(v) = p.edit().putString("gatewayToken", v.trim()).apply()
 
-    /** Where the laptop is: 127.0.0.1:8000 over the USB cable, or its Wi-Fi address, e.g. 192.168.137.1:8000. */
+    /** Where the laptop is: 127.0.0.1:8443 over the USB cable, or its Wi-Fi address, e.g. 192.168.137.1 (HTTPS). */
     var laptopAddress: String
         get() = p.getString("laptopAddress", GatewayClient.USB_ADDRESS) ?: GatewayClient.USB_ADDRESS
         set(v) = p.edit().putString("laptopAddress", v.trim()).apply()
