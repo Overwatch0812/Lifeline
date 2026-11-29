@@ -11,8 +11,10 @@ import java.net.URL
  *   GET  /gateway/outbox   new signed warnings (W) to inject into the mesh
  * Both need the header X-Gateway-Token.
  *
- * The gateway phone reaches the laptop through USB:  adb -s SERIAL reverse tcp:8000 tcp:8000
- * so 127.0.0.1:8000 on the phone = the backend on the laptop.
+ * The gateway phone reaches the laptop either
+ *   - through USB:  adb -s SERIAL reverse tcp:8000 tcp:8000, so 127.0.0.1:8000 = the laptop, or
+ *   - over Wi-Fi (the laptop's hotspot, no internet needed): the laptop's address, e.g. 192.168.137.1:8000.
+ * The address is read on every call, so changing it in the app takes effect straight away.
  *
  * All calls are BLOCKING — call them from a background thread (MeshService does this).
  *
@@ -22,7 +24,7 @@ import java.net.URL
  *   - the raw line as plain text      -> ingestAsJson = false
  */
 class GatewayClient(
-    private val baseUrl: String = "http://127.0.0.1:8000",
+    private val address: () -> String = { USB_ADDRESS },
     private val token: () -> String,
 ) {
     var ingestAsJson = true
@@ -55,7 +57,7 @@ class GatewayClient(
     private fun request(method: String, path: String, body: String?, type: String?): Pair<Int, String> {
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
+            conn = (URL(baseUrl(address()) + path).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 connectTimeout = 3000
                 readTimeout = 5000
@@ -81,6 +83,17 @@ class GatewayClient(
     }
 
     companion object {
+        const val USB_ADDRESS = "127.0.0.1:8000"
+
+        /** "192.168.137.1" -> "http://192.168.137.1:8000"; empty -> the USB address. */
+        fun baseUrl(address: String): String {
+            var a = address.trim().trimEnd('/').ifEmpty { USB_ADDRESS }
+            if (!a.startsWith("http://") && !a.startsWith("https://")) a = "http://$a"
+            val hostPart = a.substringAfter("://")
+            if (!hostPart.contains(':')) a = "$a:8000"
+            return a
+        }
+
         /**
          * Accepts any reasonable outbox shape: a JSON array of strings, a JSON object that contains
          * such strings anywhere (e.g. {"warnings": [...]} or [{"message": "W|..."}]), or plain text

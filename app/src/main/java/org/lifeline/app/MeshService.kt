@@ -102,7 +102,7 @@ class MeshService : Service(), MeshManager.Listener {
         // Only warnings signed by the command post are shown, notified and passed on.
         mesh.accept = { m -> m.type != 'W' || checkWarning(m) }
 
-        gateway = GatewayClient(token = { prefs.gatewayToken })
+        gateway = GatewayClient(address = { prefs.laptopAddress }, token = { prefs.gatewayToken })
         synchronized(pending) { pendingCount.value = pending.count { !it.startsWith("H|") } }   // saved from last run
 
         // Keep the CPU awake with the screen off, otherwise Doze stops the mesh on battery
@@ -288,7 +288,7 @@ class MeshService : Service(), MeshManager.Listener {
         if (warnings == null) {
             setGateway(
                 if (gateway.lastError.startsWith("HTTP 401") || gateway.lastError.startsWith("HTTP 403"))
-                    "GATEWAY (wrong token)" else "GATEWAY (laptop NOT reachable)"
+                    "GATEWAY (wrong token)" else "GATEWAY (laptop NOT reachable at ${prefs.laptopAddress})"
             )
             return
         }

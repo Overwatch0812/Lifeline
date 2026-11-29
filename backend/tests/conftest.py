@@ -15,6 +15,7 @@ TOKEN = "test-token-123"
 os.environ["LIFELINE_DATA_DIR"] = tempfile.mkdtemp(prefix="lifeline-test-")
 os.environ["LIFELINE_GATEWAY_TOKEN"] = TOKEN
 os.environ["DISTILL_URL"] = ""
+os.environ["LIFELINE_LOCAL_CLIENTS"] = "127.0.0.1,::1,testclient"   # TestClient's own address = this laptop
 os.environ["LLAMA_URL"] = "http://127.0.0.1:9/v1"   # no Gemma in tests, even if one runs on this laptop
 os.environ["LIFELINE_KEY_DIR"] = tempfile.mkdtemp(prefix="lifeline-test-keys-")   # never the real key
 TEST_SIGNING_KEY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="   # seed 0..31, same as the app test

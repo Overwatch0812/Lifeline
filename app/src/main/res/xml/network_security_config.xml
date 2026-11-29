@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Allow plain HTTP ONLY to the laptop through the USB cable (adb reverse tcp:8000 tcp:8000). -->
+<!-- Plain HTTP to the command-post laptop: over the USB cable (127.0.0.1 via adb reverse) or over its
+     Wi-Fi hotspot (a local address like 192.168.137.1, typed into the app). Android cannot limit this to
+     private addresses, so it is allowed in general; the app only ever talks to the address typed in, and
+     every gateway call carries the gateway token. Warnings from the laptop are also signed (Ed25519). -->
 <network-security-config>
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">127.0.0.1</domain>
-        <domain includeSubdomains="false">localhost</domain>
-    </domain-config>
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

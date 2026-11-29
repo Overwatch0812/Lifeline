@@ -91,6 +91,24 @@ if ($Adb) {
     Say "adb not found: the gateway phone cannot reach the laptop over USB. Install Android platform-tools."
 }
 
+# ---------------------------------------------------------------- 4b. gateway over Wi-Fi (no cable)
+# The gateway phone can also join this laptop's Wi-Fi (Windows Mobile Hotspot works without internet)
+# and send to the address below. Only the token-protected gateway endpoints answer other devices.
+$wifi = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    Where-Object { $_.IPAddress -notmatch "^(127\.|169\.254\.)" -and $_.AddressState -eq "Preferred" -and $_.InterfaceAlias -notmatch "vEthernet|WSL|Hyper-V|VirtualBox|VMware|Loopback" } |
+    ForEach-Object { "{0}:8000  ({1})" -f $_.IPAddress, $_.InterfaceAlias }
+if ($wifi) {
+    Say "Gateway over Wi-Fi: on the gateway phone, join this laptop's Wi-Fi/hotspot and type as Laptop address:"
+    foreach ($w in $wifi) { Say "    $w" }
+    $rule = Get-NetFirewallRule -DisplayName "LifeLine gateway (port 8000)" -ErrorAction SilentlyContinue
+    if (-not $rule) {
+        Say "    First time only: allow port 8000 through the Windows firewall. In an ADMIN PowerShell run:"
+        Say "    New-NetFirewallRule -DisplayName 'LifeLine gateway (port 8000)' -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow -Profile Any"
+    }
+} else {
+    Say "Gateway over Wi-Fi: no network yet. Turn on Mobile Hotspot (Settings -> Network) and restart this."
+}
+
 # ---------------------------------------------------------------- 5. AI model (kept running)
 # The friend's trained model: llama-server with Gemma 4 E2B + models\lifeline-lora.gguf (port 8081)
 # and model_service\serve.py (port 11500), which reads every report. The briefing asks the same

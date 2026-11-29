@@ -206,6 +206,7 @@ private fun MeshScreen(prefs: Prefs, onConnect: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var gatewayOn by remember { mutableStateOf(prefs.gatewayMode) }
     var token by remember { mutableStateOf(prefs.gatewayToken) }
+    var address by remember { mutableStateOf(prefs.laptopAddress) }
     var never by remember { mutableStateOf(prefs.neverConnectTo) }
     var lat by remember { mutableStateOf(prefs.demoLat.toString()) }
     var lon by remember { mutableStateOf(prefs.demoLon.toString()) }
@@ -274,6 +275,12 @@ private fun MeshScreen(prefs: Prefs, onConnect: () -> Unit) {
             OutlinedTextField(
                 value = token, onValueChange = { token = it; prefs.gatewayToken = it },
                 label = { Text("Gateway token") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = address, onValueChange = { address = it; prefs.laptopAddress = it },
+                label = { Text("Laptop address") },
+                supportingText = { Text("USB cable: ${GatewayClient.USB_ADDRESS}. Wi-Fi: the address the laptop shows, e.g. 192.168.137.1:8000") },
+                singleLine = true, modifier = Modifier.fillMaxWidth()
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

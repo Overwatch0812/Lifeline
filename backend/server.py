@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -50,6 +50,23 @@ OUTBOX_KEEP_S = 60        # a warning stays in the outbox this long; phones drop
 GATEWAY_ONLINE_S = 10     # gateway polls every 3 s; silent longer than this = offline
 
 app = FastAPI(title="LifeLine command post", docs_url="/docs")
+
+# The gateway phone may reach this laptop over Wi-Fi (the laptop's hotspot), so the backend listens on
+# the network. Only the gateway endpoints (token protected) answer other devices: the dashboard, its
+# API (warnings, clear data, ...) and /docs answer ONLY this laptop. adb reverse (USB) counts as local.
+HOST = os.environ.get("LIFELINE_HOST", "0.0.0.0")
+LOCAL_CLIENTS = {h.strip() for h in os.environ.get("LIFELINE_LOCAL_CLIENTS", "127.0.0.1,::1,localhost").split(",") if h.strip()}
+
+
+@app.middleware("http")
+async def dashboard_only_on_this_laptop(request, call_next):
+    host = request.client.host if request.client else ""
+    if host not in LOCAL_CLIENTS:
+        if not request.url.path.startswith("/gateway/"):
+            return JSONResponse({"detail": "the dashboard only works on the command-post laptop"}, 403)
+        if not GATEWAY_TOKEN:
+            return JSONResponse({"detail": "set LIFELINE_GATEWAY_TOKEN to use the gateway over Wi-Fi"}, 403)
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -323,5 +340,7 @@ if __name__ == "__main__":
     print(f"Warning signing key: {signing.fingerprint()} (the app screen must show the same)")
     print(f"AI: {ai.status()}")
     print(f"AI: briefing by Gemma at {briefing.LLAMA_URL} (template if it is not running)")
-    print("Dashboard: http://127.0.0.1:8000")
-    uvicorn.run(app, host="127.0.0.1", port=8000, log_level="warning")
+    print("Dashboard: http://127.0.0.1:8000 (this laptop only)")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("Gateway over Wi-Fi: type this laptop's address into the app (start.ps1 prints it)")
+    uvicorn.run(app, host=HOST, port=8000, log_level="warning")
