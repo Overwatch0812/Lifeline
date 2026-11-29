@@ -76,6 +76,39 @@ async def no_stale_dashboard(request, call_next):
     if request.url.path == "/" or request.url.path.startswith("/static"):
         response.headers["Cache-Control"] = "no-cache"
     return response
+
+
+# Content Security Policy: the dashboard may only run its OWN scripts and styles (no inline code, no
+# eval) and talk only to this backend, plus OpenStreetMap for map tiles. Even if a field report
+# smuggled in markup, the browser would refuse to run it. default-src 'none' is the fallback for
+# every directive not listed. /docs (FastAPI's API page) loads its own CDN files, so it is left out.
+CSP = "; ".join([
+    "default-src 'none'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "img-src 'self' data: https://tile.openstreetmap.org",
+    "connect-src 'self' https://tile.openstreetmap.org",
+    "font-src 'self'",
+    "media-src 'self'",
+    "worker-src 'self'",
+    "manifest-src 'self'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+])
+
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    if not (request.url.path.startswith("/docs") or request.url.path == "/openapi.json"):
+        response.headers["Content-Security-Policy"] = CSP
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+    return response
 ai_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai")
 
 

@@ -10,6 +10,7 @@ function el(tag, props = {}, ...kids) {
   for (const [k, v] of Object.entries(props)) {
     if (v == null || v === false) continue;
     if (k === "class") n.className = v;
+    else if (k === "style") n.style.cssText = v;          // through the CSSOM: allowed by the CSP (no inline style attribute)
     else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
     else n.setAttribute(k, v);
   }

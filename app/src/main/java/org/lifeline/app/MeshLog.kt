@@ -9,14 +9,21 @@ import java.util.concurrent.Executors
  * Contract 7 — one JSON line per event in mesh_log.jsonl:  t · device · event · msg · hops
  * (plus "from" and "detail" when known).
  *
- * File: /sdcard/Android/data/org.lifeline.app/files/mesh_log.jsonl
- * Pull: adb -s SERIAL pull /sdcard/Android/data/org.lifeline.app/files/mesh_log.jsonl mesh_logs/SERIAL.jsonl
+ * File: the app's PRIVATE storage (files/mesh_log.jsonl). It holds message ids, phone ids and
+ * relay paths, so it is never written to shared/external storage where other apps or a USB file
+ * browser could read it.
+ * Pull (debug builds): adb -s SERIAL exec-out run-as org.lifeline.app cat files/mesh_log.jsonl > mesh_logs/SERIAL.jsonl
  *
  * CHECK against tools/load_mesh_logs.py: we write t as epoch MILLISECONDS.
  */
 class MeshLog(context: Context, private val deviceId: String) {
 
-    private val file = File(context.getExternalFilesDir(null) ?: context.filesDir, "mesh_log.jsonl")
+    private val file = File(context.filesDir, "mesh_log.jsonl")
+
+    init {
+        // Older versions wrote to external storage: remove that copy so it is not left readable.
+        runCatching { context.getExternalFilesDir(null)?.let { File(it, "mesh_log.jsonl").delete() } }
+    }
     private val io = Executors.newSingleThreadExecutor()
 
     /** Optional: the screen shows the last lines. */

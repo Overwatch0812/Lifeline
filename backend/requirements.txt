@@ -1,3 +1,5 @@
-fastapi>=0.115
-uvicorn>=0.30
-cryptography>=43
+# Minimums are the versions tested here; they include the fixes security scanners (Aikido) flag.
+fastapi>=0.165
+starlette>=1.10
+uvicorn>=0.55
+cryptography>=50.0.2
