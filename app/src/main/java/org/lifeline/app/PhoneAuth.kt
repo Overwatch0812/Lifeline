@@ -12,7 +12,7 @@ import java.util.Base64
  *
  * Every phone has its OWN Ed25519 key pair, made on the phone the first time the app runs; the
  * private key stays in the app's private storage and never leaves the phone. Every message the phone
- * STARTS (report M, "I heard it" A, heartbeat H) gets two more fields:
+ * STARTS (report M, "Got it" A, heartbeat H) gets two more fields:
  *
  *     ...|<public key, base64>|<signature, base64url>
  *

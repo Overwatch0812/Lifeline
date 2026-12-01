@@ -42,4 +42,9 @@ class Prefs(context: Context) {
         get() = p.getString("neverConnectTo", "") ?: ""
         set(v) = p.edit().putString("neverConnectTo", v.trim().uppercase()).apply()
 
+    /** Screen theme: false = light (default), true = dark. Switched in Settings. */
+    var darkTheme: Boolean
+        get() = p.getBoolean("darkTheme", false)
+        set(v) = p.edit().putBoolean("darkTheme", v).apply()
+
 }

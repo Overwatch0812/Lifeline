@@ -247,7 +247,12 @@ class MeshManager(
             pending.isNotEmpty() -> "Connecting…"
             else -> "Searching for phones…"
         }
-        status("$headline\nADV $advState | DISC $discState | found ${foundPhones()} | connected ${connected.size}")
+        // Advertising / discovery state only when one is NOT ok (e.g. "DISC FAILED 8034"), to tell which half fails.
+        val radios = listOfNotNull(
+            if (advState != "ok") "ADV $advState" else null,
+            if (discState != "ok") "DISC $discState" else null,
+        )
+        status("$headline\n" + (radios + "found ${foundPhones()}" + "connected ${connected.size}").joinToString(" | "))
     }
 
     private fun retryDelay() = RETRY_MIN_MS + (0..RETRY_MIN_MS.toInt()).random()
@@ -413,7 +418,7 @@ class MeshManager(
     }
 
     /**
-     * Send a message that STARTS here: a report, an "I heard it", a heartbeat,
+     * Send a message that STARTS here: a report, an "Got it", a heartbeat,
      * or (on the gateway phone) a signed W line from the laptop outbox. Any thread.
      */
     fun send(raw: String) {

@@ -7,7 +7,7 @@ import java.util.Locale
  *
  *   M|id|hops|time|lat,lon|text                                   report (text max 300 chars)
  *   W|id|hops|issued|expires|speakAt|lat,lon,radius|hazard|action|severity|signature
- *   A|id|hops|warningId|deviceId|time                             "I heard it"
+ *   A|id|hops|warningId|deviceId|time                             "Got it"
  *   H|id|hops|deviceId|time|battery|peers|lat,lon,accuracy        heartbeat (live position for the map)
  *
  * lat,lon is the phone's real GPS position; EMPTY when the phone has no fix yet.

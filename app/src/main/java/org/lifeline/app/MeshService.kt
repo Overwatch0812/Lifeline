@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit
  *   - every 3 s GET /gateway/outbox -> signed W lines are sent into the mesh
  * And sends a heartbeat (H) every 60 s.
  */
-/** One line in the Messages list. warningId != null -> show an "I heard it" button. */
+/** One line in the Messages list. warningId != null -> show an "Got it" button. */
 data class UiMessage(val text: String, val warningId: String? = null)
 
 class MeshService : Service(), MeshManager.Listener {
@@ -48,7 +48,7 @@ class MeshService : Service(), MeshManager.Listener {
         val pendingCount = MutableStateFlow(0)
         /** Reports (M) and warnings (W), newest first. */
         val messages = MutableStateFlow<List<UiMessage>>(emptyList())
-        /** Warning ids this phone already confirmed with "I heard it". */
+        /** Warning ids this phone already confirmed with "Got it". */
         val acked = MutableStateFlow<Set<String>>(emptySet())
 
         /** Hook for the warning player: called for every NEW message (W, A, …) on this phone. */
@@ -166,7 +166,7 @@ class MeshService : Service(), MeshManager.Listener {
         mesh.send(PhoneAuth.sign(Protocol.report(prefs.nextMessageId(), LocationTracker.fix.value, text)))
     }
 
-    /** Call this when the person taps "I heard it". Once per warning. */
+    /** Call this when the person taps "Got it". Once per warning. */
     fun sendAck(warningId: String) {
         if (warningId in acked.value) return
         acked.value = acked.value + warningId
@@ -289,7 +289,7 @@ class MeshService : Service(), MeshManager.Listener {
     /** Call with the pending lock held, after every change to the list. */
     private fun savePending() {
         runCatching { pendingFile.writeText(pending.joinToString("\n")) }
-        // Reports and "I heard it" only: heartbeats are housekeeping, counting them would confuse.
+        // Reports and "Got it" only: heartbeats are housekeeping, counting them would confuse.
         pendingCount.value = pending.count { !it.startsWith("H|") }
     }
 

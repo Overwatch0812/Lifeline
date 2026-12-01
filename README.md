@@ -11,7 +11,7 @@ No mobile network, no internet and no cloud are needed for the core loop.
 ```
  [phone] ~~ [phone] ~~ [phone] ~~ [gateway phone] ──USB or Wi-Fi (HTTPS)──> [command-post laptop]
    Bluetooth / Wi-Fi Direct mesh (Google Nearby)                             FastAPI backend
-   reports (M), "I heard it" (A), heartbeats (H)  ───────────────────────>   SQLite live state
+   reports (M), "Got it" (A), heartbeats (H)  ───────────────────────>   SQLite live state
    signed warnings (W)                            <───────────────────────   AI model (Gemma 4 E2B + LoRA)
                                                                              dashboard  http://127.0.0.1:8000
                                                                              Vonage SMS ──> rescue team phone
@@ -47,7 +47,7 @@ No mobile network, no internet and no cloud are needed for the core loop.
 | **Gateway phone** | One phone in the mesh forwards everything to the laptop over USB (`adb reverse`) or Wi-Fi (the laptop's hotspot), always over HTTPS pinned to the laptop's own certificate, with a token. |
 | **AI triage, offline** | Our fine-tuned model (Gemma 4 E2B + LifeLine LoRA, trained with distil labs) turns each message into urgency, category, people, injuries, needs and hazard, on the laptop's CPU. A keyword fallback, clearly labelled "not AI", takes over if the model is down. |
 | **Command-post dashboard** | KPIs, live street map (Leaflet + OpenStreetMap, cached for offline use) with reports, phones and warning areas at their real GPS positions, triage list (original text next to the AI reading), status workflow, Trace view per report. |
-| **Signed warnings** | The coordinator sends a warning (hazard, action, severity, area). The laptop signs it with Ed25519; phones drop any warning whose signature fails. People tap **"I heard it"**; the dashboard counts confirmations. |
+| **Signed warnings** | The coordinator sends a warning (hazard, action, severity, area). The laptop signs it with Ed25519; phones drop any warning whose signature fails. People tap **"Got it"**; the dashboard counts confirmations. |
 | **Situation briefing** | Gemma writes a short, streamed summary of open reports, phones and warnings; every point names its report id. |
 | **Rescue-team SMS (Vonage)** | Each new report is texted to the rescue team: urgency, AI reading, original message, Google Maps link. |
 | **Phone health** | Heartbeats carry battery, neighbour count and GPS position; the dashboard shows every phone and how fresh its data is. |
@@ -60,7 +60,7 @@ No mobile network, no internet and no cloud are needed for the core loop.
 LifeLine/
 ├── app/                         Android app (Kotlin, Jetpack Compose)
 │   └── src/main/java/org/lifeline/app/
-│       ├── MainActivity.kt      UI: send reports, messages, "I heard it", gateway settings
+│       ├── MainActivity.kt      start-up: permissions, radios; UI is in ui/ (Home, Settings)
 │       ├── MeshService.kt       foreground service: keeps the mesh alive with the screen off
 │       ├── MeshManager.kt       Nearby Connections mesh: flooding, seen-set, catch-up
 │       ├── GatewayClient.kt     gateway: HTTPS (pinned) to the laptop, ingest + outbox polling
@@ -199,7 +199,7 @@ adb reverse tcp:8443 tcp:8443              # USB gateway; repeat after repluggin
 2. Two or more phones: **Connect to mesh**; one is the gateway (green dot on the dashboard).
 3. On a phone, send *"Fire in building 4, two people trapped"*. It appears on the dashboard with its
    AI reading, on the map at its GPS position; **Trace report** shows each event.
-4. Send a warning from the **Warnings** view; phones show it, tap **I heard it**; the count rises.
+4. Send a warning from the **Warnings** view; phones show it, tap **Got it**; the count rises.
 5. **Briefing** → *Write briefing*: Gemma summarises the situation.
 6. Multi-hop: in the app's debug field, tell a phone never to connect to the gateway directly, so its
    report must travel through a relay ("1 relay" on the dashboard).
@@ -235,7 +235,7 @@ adb reverse tcp:8443 tcp:8443              # USB gateway; repeat after repluggin
 
 Dashboard → `POST /api/warnings` → the laptop builds and **signs** the `W` line → stored in the outbox
 (60 s) → gateway picks it up with `GET /gateway/outbox` (every 3 s) → injected into the mesh → every
-phone checks the signature, shows it, offers **I heard it** → `A` line back to the laptop.
+phone checks the signature, shows it, offers **Got it** → `A` line back to the laptop.
 
 ---
 
@@ -247,7 +247,7 @@ Plain text lines, `|`-separated, identical in `app/.../Protocol.kt` and `backend
 |---|---|---|
 | `M` report | `M\|id\|hops\|time\|lat,lon\|text\|pubkey\|sig` | phone → laptop |
 | `H` heartbeat | `H\|id\|hops\|deviceId\|time\|battery\|peers\|lat,lon,accuracy\|pubkey\|sig` | phone → laptop |
-| `A` "I heard it" | `A\|id\|hops\|warningId\|deviceId\|time\|pubkey\|sig` | phone → laptop |
+| `A` "Got it" | `A\|id\|hops\|warningId\|deviceId\|time\|pubkey\|sig` | phone → laptop |
 | `W` warning | `W\|id\|hops\|issued\|expires\|speakAt\|lat,lon,radius\|hazard\|action\|severity\|signature` | laptop → phones |
 
 - **Ids:** `<phoneId>-<counter>` from phones (e.g. `B313-165`), `CP-<n>` from the command post.

@@ -1,7 +1,7 @@
 """
 Phone identity: every phone signs what it sends, with its OWN key.
 
-Warnings from this laptop were already signed (signing.py). Reports (M), "I heard it" (A) and
+Warnings from this laptop were already signed (signing.py). Reports (M), "Got it" (A) and
 heartbeats (H) come from phones, so without this anyone near the mesh could pretend to be phone B313
 and send a fake report. Now each phone has its own Ed25519 key pair (made on the phone, the private
 part never leaves it) and appends two fields to every message it starts:
