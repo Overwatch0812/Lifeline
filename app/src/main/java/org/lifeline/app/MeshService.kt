@@ -98,6 +98,7 @@ class MeshService : Service(), MeshManager.Listener {
 
         log = MeshLog(this, prefs.deviceId)
         log.onLine = { line -> logLines.value = (listOf(line) + logLines.value).take(60) }
+        loadMessages()   // the list shown before the app was closed
 
         mesh = MeshManager(this, prefs.deviceId, log, neverConnectTo = { prefs.neverConnectTo })
         mesh.listener = this
@@ -183,7 +184,7 @@ class MeshService : Service(), MeshManager.Listener {
             val line = if (fromName == null) "me: $text"
                        else if (origin == fromName) "$origin: $text"
                        else "$origin (via $fromName): $text"
-            messages.value = (listOf(UiMessage(line)) + messages.value).take(100)
+            addMessage(UiMessage(line))
         }
         if (msg.type == 'W') {
             // W rest = issued|expires|speakAt|lat,lon,radius|hazard|action|severity|signature
@@ -193,7 +194,7 @@ class MeshService : Service(), MeshManager.Listener {
             val severity = f.getOrNull(6).orEmpty()
             val line = "⚠ WARNING [$severity] $hazard: $action" +
                 (if (fromName != null) "  (via $fromName)" else "  (from laptop)")
-            messages.value = (listOf(UiMessage(line, warningId = msg.id)) + messages.value).take(100)
+            addMessage(UiMessage(line, warningId = msg.id))
             showWarningNotification(msg.id, "$hazard – $severity", action)
         }
         // Gateway: forward reports, confirmations and heartbeats to the laptop. Never send W back.
@@ -202,6 +203,37 @@ class MeshService : Service(), MeshManager.Listener {
             queueForLaptop(msg)
             bg.execute { flushToLaptop() }
         }
+    }
+
+    // ------------------------------------------------------------------ on-screen list (saved)
+
+    // The screen's message list is saved to a file, so it is still there after the app restarts.
+    // One line per message: "<warningId or empty><TAB><text>", newest first.
+    private val uiFile by lazy { java.io.File(filesDir, "ui_messages.txt") }
+    private val uiDisk = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    private fun addMessage(m: UiMessage) {
+        messages.value = (listOf(m) + messages.value).take(100)
+        val snapshot = messages.value.joinToString("\n") {
+            "${it.warningId.orEmpty()}\t${it.text.replace('\n', ' ').replace('\t', ' ')}"
+        }
+        uiDisk.execute {
+            runCatching {
+                val tmp = java.io.File(uiFile.path + ".tmp")
+                tmp.writeText(snapshot, Charsets.UTF_8)
+                if (!tmp.renameTo(uiFile)) { uiFile.delete(); tmp.renameTo(uiFile) }
+            }
+        }
+    }
+
+    private fun loadMessages() {
+        if (messages.value.isNotEmpty()) return            // process still alive: keep what is shown
+        val rows = runCatching { uiFile.readLines(Charsets.UTF_8) }.getOrDefault(emptyList())
+        messages.value = rows.mapNotNull { row ->
+            val tab = row.indexOf('\t')
+            if (tab < 0) null
+            else UiMessage(row.substring(tab + 1), warningId = row.substring(0, tab).ifEmpty { null })
+        }.take(100)
     }
 
     // ------------------------------------------------------------------ warning signatures
@@ -216,7 +248,7 @@ class MeshService : Service(), MeshManager.Listener {
         // The same fake arrives from every neighbour: tell the user once per id.
         if (blocked.add("${m.id}|${result.name}")) {
             val line = "✗ Blocked warning ${m.id}: ${result.reason}"
-            messages.value = (listOf(UiMessage(line)) + messages.value).take(100)
+            addMessage(UiMessage(line))
         }
         return false
     }
@@ -228,7 +260,7 @@ class MeshService : Service(), MeshManager.Listener {
         log.write("phone_msg_rejected", m.id, m.hops, detail = result.name)
         if (m.type == 'M' && blocked.add("${m.id}|${result.name}")) {
             val line = "✗ Blocked report ${m.id}: ${result.reason}"
-            messages.value = (listOf(UiMessage(line)) + messages.value).take(100)
+            addMessage(UiMessage(line))
         }
         return false
     }
@@ -281,7 +313,7 @@ class MeshService : Service(), MeshManager.Listener {
             val id = raw.split("|").getOrNull(1).orEmpty()
             val code = gateway.ingest(raw)
             when {
-                code == -1 -> { setGateway("GATEWAY (laptop NOT reachable)"); break }
+                code == -1 -> { gatewayFailed("GATEWAY (laptop NOT reachable)"); break }
                 code == 401 || code == 403 -> { setGateway("GATEWAY (wrong token)"); break }
                 code in 500..599 -> { log.write("ingest_http_$code", id, detail = gateway.lastError); break }
                 // 2xx: taken. Other 4xx: the laptop will never take this line, so drop it rather than block the queue.
@@ -318,17 +350,27 @@ class MeshService : Service(), MeshManager.Listener {
         if (!prefs.gatewayMode) { setGateway(""); return }
         val warnings = gateway.outbox()
         if (warnings == null) {
-            setGateway(
-                if (gateway.lastError.startsWith("HTTP 401") || gateway.lastError.startsWith("HTTP 403"))
-                    "GATEWAY (wrong token)" else "GATEWAY (laptop NOT reachable at ${prefs.laptopAddress})"
-            )
+            if (gateway.lastError.startsWith("HTTP 401") || gateway.lastError.startsWith("HTTP 403"))
+                setGateway("GATEWAY (wrong token)")
+            else gatewayFailed("GATEWAY (laptop NOT reachable at ${prefs.laptopAddress})")
             return
         }
+        gatewayFails.set(0)
         setGateway("GATEWAY (laptop OK)")
         // The laptop is reachable: send anything that waited while it was not.
         flushToLaptop()
         // The seen-set in MeshManager drops warnings that were already injected.
         warnings.forEach { mesh.send(it) }
+    }
+
+    /** Consecutive failed calls to the laptop; reset by the next successful poll. */
+    private val gatewayFails = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** One lost request on Wi-Fi is normal: only show "NOT reachable" after 3 failures in a row. */
+    private fun gatewayFailed(text: String) {
+        val n = gatewayFails.incrementAndGet()
+        log.write("gateway_fail", detail = "$n in a row: ${gateway.lastError}")
+        if (n >= 3) setGateway(text)
     }
 
     private fun setGateway(text: String) {

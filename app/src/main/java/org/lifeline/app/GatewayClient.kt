@@ -64,15 +64,26 @@ class GatewayClient(
     /** Last error text, for the status line. */
     @Volatile var lastError: String = ""
 
+    /**
+     * One retry when the connection itself fails (Wi-Fi hiccup, slow TLS handshake). Safe for ingest:
+     * the laptop drops a report it already has (same id).
+     */
     private fun request(method: String, path: String, body: String?, type: String?): Pair<Int, String> {
+        val first = requestOnce(method, path, body, type)
+        if (first.first != -1) return first
+        Thread.sleep(500)
+        return requestOnce(method, path, body, type)
+    }
+
+    private fun requestOnce(method: String, path: String, body: String?, type: String?): Pair<Int, String> {
         var conn: HttpsURLConnection? = null
         return try {
             conn = (URL(baseUrl(address()) + path).openConnection() as HttpsURLConnection).apply {
                 sslSocketFactory = pinnedFactory
                 hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }   // the pin below IS the check
                 requestMethod = method
-                connectTimeout = 3000
-                readTimeout = 5000
+                connectTimeout = 5000
+                readTimeout = 10000
                 setRequestProperty("X-Gateway-Token", token().trim())
                 setRequestProperty("Accept", "application/json, text/plain")
             }

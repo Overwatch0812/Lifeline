@@ -28,6 +28,8 @@ import com.google.android.gms.nearby.connection.Strategy
  *   hops-1. A seen-set (type+id) drops duplicates. hops = 0 -> handled but not forwarded.
  * - Catch-up: when a new neighbour connects, recent M/W/A messages are sent to it, so messages
  *   also reach phones that join (or walk into range) later. Duplicates are dropped by the seen-set.
+ *   The catch-up list is saved to a file (catchup.txt), so a phone that restarts on the way still
+ *   carries what it collected.
  *
  * Threading: all state is touched on the MAIN thread only (Nearby callbacks arrive there).
  * send() may be called from any thread.
@@ -50,8 +52,9 @@ class MeshManager(
         const val SERVICE_ID = "org.lifeline.mesh"      // must be identical on all phones
         private val STRATEGY: Strategy = Strategy.P2P_CLUSTER
         private const val SEEN_MAX = 5000
-        private const val RECENT_MAX = 100
-        private const val RECENT_TTL_MS = 30 * 60 * 1000L
+        // Catch-up store: long enough for a runner/vehicle carrying reports back to the command post.
+        private const val RECENT_MAX = 500
+        private const val RECENT_TTL_MS = 6 * 60 * 60 * 1000L
         private const val FALLBACK_REQUEST_MS = 2_500L     // bigger-id phone asks if the other did not
         private const val RETRY_MIN_MS = 1_200L            // retry delay after a failed connect: 1.2–2.4 s
         private const val MAX_REQUEST_FAILURES = 3         // then the endpoint is probably gone: rescan
@@ -80,6 +83,10 @@ class MeshManager(
             size > SEEN_MAX
     }
     private val recent = ArrayDeque<Pair<Long, String>>()    // (time, line to forward) for catch-up
+    private val recentFile = java.io.File(context.filesDir, "catchup.txt")
+    private val disk = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    init { loadRecent() }
     private val requestFailures = HashMap<String, Int>()      // endpointId -> failed requests in a row
     private val dropped = HashSet<String>()                   // stale links we disconnected ourselves
     private var running = false
@@ -471,6 +478,40 @@ class MeshManager(
         recent.addLast(now to line)
         while (recent.size > RECENT_MAX) recent.removeFirst()
         while (recent.isNotEmpty() && now - recent.first().first > RECENT_TTL_MS) recent.removeFirst()
+        saveRecent()
+    }
+
+    /** Write the catch-up list off the main thread: "time<TAB>line" per line, via a temp file. */
+    private fun saveRecent() {
+        val snapshot = recent.joinToString("\n") { "${it.first}\t${it.second}" }
+        disk.execute {
+            runCatching {
+                val tmp = java.io.File(recentFile.path + ".tmp")
+                tmp.writeText(snapshot, Charsets.UTF_8)
+                if (!tmp.renameTo(recentFile)) { recentFile.delete(); tmp.renameTo(recentFile) }
+            }.onFailure { log.write("error", detail = "catch-up save failed: ${it.message}") }
+        }
+    }
+
+    /**
+     * After a restart: reload the saved catch-up list (still within the time limit) and mark those
+     * messages as seen, so they are carried on but not shown or handled a second time.
+     */
+    private fun loadRecent() {
+        val now = System.currentTimeMillis()
+        val lines = runCatching { recentFile.readLines(Charsets.UTF_8) }.getOrDefault(emptyList())
+        for (row in lines) {
+            val tab = row.indexOf('\t')
+            if (tab <= 0) continue
+            val time = row.substring(0, tab).toLongOrNull() ?: continue
+            val line = row.substring(tab + 1)
+            if (now - time > RECENT_TTL_MS || now < time) continue
+            val msg = Protocol.parse(line) ?: continue
+            recent.addLast(time to line)
+            markSeen(msg)
+        }
+        while (recent.size > RECENT_MAX) recent.removeFirst()
+        if (recent.isNotEmpty()) log.write("catch_up_restored", detail = "${recent.size} msgs")
     }
 
     /** New neighbour: give it what we have seen recently. Its seen-set drops what it already knows. */
